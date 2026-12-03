@@ -263,39 +263,92 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
   /* ---------------- Chamadas aos provedores ---------------- */
 
-  async function callGemini({ system, text, media = [], json, settings }, model) {
+  /** Lê uma resposta em streaming (Server-Sent Events) e chama onData para cada evento JSON. */
+  async function readSSE(res, onData) {
+    if (!res.ok) await readJson(res); // lança o erro amigável
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith('data:')) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === '[DONE]') continue;
+        try { onData(JSON.parse(data)); } catch (_) { /* pedaço incompleto */ }
+      }
+    }
+  }
+
+  /* Os Gemini novos "pensam" antes de responder, o que deixa tudo bem mais lento.
+     Para resumo e questões, pensar pouco basta. */
+  const noThinking = new Set();
+  function thinkingFor(model) {
+    if (noThinking.has(model)) return null;
+    const v = versionOf(model);
+    if (/2\.5/.test(model)) return /flash/i.test(model) ? { thinkingBudget: 0 } : { thinkingBudget: 128 };
+    if (v && v < 2.5) return null;          // 1.5 / 2.0 não pensam
+    return { thinkingLevel: 'low' };        // Gemini 3+ e apelidos "latest"
+  }
+
+  async function callGemini({ system, text, media = [], json, settings, onText }, model) {
     const parts = [{ text }];
     for (const m of media) parts.push(m.uri ? { file_data: { mime_type: m.mime, file_uri: m.uri } } : { inline_data: { mime_type: m.mime, data: m.data } });
+    const thinking = thinkingFor(model);
     const body = {
       system_instruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts }],
-      generationConfig: Object.assign({ temperature: json ? 0.5 : 0.8 }, json ? { responseMimeType: 'application/json' } : {})
+      generationConfig: Object.assign(
+        { temperature: json ? 0.5 : 0.8 },
+        json ? { responseMimeType: 'application/json' } : {},
+        thinking ? { thinkingConfig: thinking } : {}
+      )
     };
-    const res = await safeFetch(`${GEMINI}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey },
-      body: JSON.stringify(body)
-    });
-    const j = await readJson(res);
-    const out = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
-    if (!out.trim()) {
-      const reason = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason;
-      throw new Error(`A IA não devolveu conteúdo${reason ? ` (${reason})` : ''}. Tente de novo.`);
+    const textOf = (j) => (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
+    let out = '', reason = '';
+    try {
+      const res = await safeFetch(`${GEMINI}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey },
+        body: JSON.stringify(body)
+      });
+      await readSSE(res, (j) => {
+        const piece = textOf(j);
+        if (piece) { out += piece; if (onText) onText(out); }
+        reason = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason || reason;
+      });
+    } catch (e) {
+      // Modelo que não aceita a configuração de "pensar": tenta de novo sem ela
+      if (thinking && e.status === 400 && /think/i.test(e.raw || '')) {
+        noThinking.add(model);
+        return callGemini({ system, text, media, json, settings, onText }, model);
+      }
+      throw e;
     }
+    if (!out.trim()) throw new Error(`A IA não devolveu conteúdo${reason && reason !== 'STOP' ? ` (${reason})` : ''}. Tente de novo.`);
     return out;
   }
 
-  async function callOpenAI({ system, text, json, settings }, model) {
+  async function callOpenAI({ system, text, json, settings, onText }, model) {
     const res = await safeFetch(`${OPENAI}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
       body: JSON.stringify(Object.assign({
         model,
+        stream: true,
         messages: [{ role: 'system', content: system }, { role: 'user', content: text }]
       }, json ? { response_format: { type: 'json_object' } } : {}))
     });
-    const j = await readJson(res);
-    const out = j.choices?.[0]?.message?.content || '';
+    let out = '';
+    await readSSE(res, (j) => {
+      const piece = j.choices?.[0]?.delta?.content || '';
+      if (piece) { out += piece; if (onText) onText(out); }
+    });
     if (!out.trim()) throw new Error('A IA não devolveu conteúdo. Tente de novo.');
     return out;
   }
@@ -421,12 +474,12 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
   /* ---------------- Tarefas de alto nível ---------------- */
 
-  async function generateSummary(material, settings, titleHint) {
+  async function generateSummary(material, settings, titleHint, onText) {
     const text = `Nome da matéria informado pelo estudante: ${titleHint && titleHint.trim() ? titleHint.trim() : '(não informado — deduza pelo conteúdo)'}
 
 MATERIAL DA AULA:
 ${material.text || '(o conteúdo está no(s) arquivo(s) anexado(s))'}`;
-    let md = await call({ system: SUMMARY_SYSTEM, text, media: material.media, json: false, settings });
+    let md = await call({ system: SUMMARY_SYSTEM, text, media: material.media, json: false, settings, onText });
     md = md.replace(/^```(?:markdown|md)?\s*/i, '').replace(/```\s*$/, '').trim();
     return md;
   }

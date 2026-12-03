@@ -413,13 +413,18 @@
     try {
       const material = await AI.prepareMaterial(ui.files, ui.notes, s, (m) => setBusy(true, m));
       setBusy(true, 'Escrevendo o resumo do jeito humano…');
-      const md = await AI.generateSummary(material, s, ui.title);
+      const md = await AI.generateSummary(material, s, ui.title, (txt) => {
+        const words = (txt.match(/\S+/g) || []).length;
+        setBusy(true, `Escrevendo o resumo… ${words.toLocaleString('pt-BR')} palavras`);
+      });
       const h1 = md.match(/^#\s+(.+)$/m);
       const title = (ui.title.trim() || (h1 && h1[1].replace(/[*_`]/g, '').split(':')[0].trim()) || 'Matéria sem título').slice(0, 90);
       createSubject({ title, summary: md, sources: ui.files.map((f) => f.name) });
       ui.files = []; ui.notes = ''; ui.title = '';
       ui.teoriaMode = 'reading';
       toast('Resumo pronto! Boa leitura 📖');
+      // Já prepara as questões enquanto a pessoa lê: o teste abre na hora
+      setTimeout(() => ensureQuiz(), 0);
     } catch (err) {
       console.error(err);
       toast(err.message || 'Algo deu errado ao gerar o resumo.', 'error');
