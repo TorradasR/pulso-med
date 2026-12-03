@@ -22,25 +22,12 @@
    ========================================================= */
 window.PULSO_FACULDADE = {
   nome: 'Medicina · Guarujá',
-  periodo: '4º termo · 2027/1',
+  periodo: '2027/1',   // as disciplinas de cada termo ficam em conteudo/biblioteca.js
   fonte: 'Calendário 2027_1 (versão provisória — falta a data do Intercampi)',
 
   // Meses que o calendário do app mostra (o calendário oficial vai de janeiro a junho de 2027)
   inicio: '2027-01',
   fim: '2027-06',
-
-  // Matriz curricular do 4º termo
-  disciplinas: [
-    'Patologia Geral II',
-    'Imunologia',
-    'Microbiologia',
-    'Parasitologia',
-    'Farmacologia II',
-    'Epidemiologia',
-    'Met. Científica – Medicina Baseada em Evidências II',
-    'Prog. de Aprendizagem Progressiva à Prática – Atenção Primária IV',
-    'Programa de Prática Médica IV'
-  ],
 
   eventos: [
     { data: '2027-01-20', tipo: 'evento', titulo: 'Retorno docente' },

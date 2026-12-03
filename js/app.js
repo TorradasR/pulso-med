@@ -64,6 +64,7 @@
     quizProgress: null,    // { subjectId, questions[], index, answers[], finished, finishedAt, score, message, concluded }
     hearts: {},            // { 'AAAA-MM-DD': { sessions: [{ subjectId, title, score, total, at }] } }
     events: [],            // datas do aluno: { id, date, time, type, title, materia, notes }
+    termo: null,           // termo escolhido na Biblioteca ('3', '4'…); null = padrão da biblioteca
     ownerId: null         // conta dona dos corações deste aparelho (null = nunca entrou)
   });
 
@@ -147,11 +148,26 @@
   /* ---------------- Biblioteca de resumos prontos ---------------- */
   // IA desligada (padrão): o aluno estuda só pela Biblioteca. Liga com ia: true em js/config.js
   const AI_ON = !!(window.PULSO_CONFIG && window.PULSO_CONFIG.ia === true);
-  const LIB = window.PULSO_BIBLIOTECA || { disciplinas: [] };
+  const LIB = window.PULSO_BIBLIOTECA || { termos: [] };
+  if (!LIB.termos) LIB.termos = [{ id: '1', nome: 'Disciplinas', disciplinas: LIB.disciplinas || [] }];
+  const ALL_DISCS = LIB.termos.flatMap((t) => t.disciplinas.map((d) => Object.assign(d, { termo: t.id })));
+  const termoAtual = () => {
+    const want = state.termo || LIB.padrao;
+    return LIB.termos.find((t) => t.id === want) || LIB.termos[LIB.termos.length - 1] || { id: '', nome: '', disciplinas: [] };
+  };
+  /** Disciplinas do termo escolhido pelo aluno */
+  const termDiscs = () => termoAtual().disciplinas;
   const libKey = (d, t) => `${d}/${t}`;
   const libSubjectId = (d, t) => `lib:${libKey(d, t)}`;
-  const findDisc = (id) => LIB.disciplinas.find((d) => d.id === id) || null;
-  const discByName = (name) => { const n = baseMateria(name); return n ? LIB.disciplinas.find((d) => baseMateria(d.nome) === n || baseMateria(d.nome).includes(n) || n.includes(baseMateria(d.nome))) || null : null; };
+  const findDisc = (id) => ALL_DISCS.find((d) => d.id === id) || null;
+  const discByName = (name) => {
+    const full = norm(name); const n = baseMateria(name);
+    if (!n) return null;
+    // 1º nome exato (qualquer termo); depois, aproximado só no termo atual ("Patologia Geral" ≠ I e II)
+    return ALL_DISCS.find((d) => norm(d.nome) === full || norm(d.curto) === full)
+      || termDiscs().find((d) => baseMateria(d.nome) === n || baseMateria(d.nome).includes(n) || n.includes(baseMateria(d.nome)))
+      || null;
+  };
   const readyTemas = (d) => (d ? d.temas.filter((t) => t.pronto) : []);
 
   const temaCache = {};
@@ -221,7 +237,7 @@
   function materias() {
     const seen = new Map();
     const add = (m) => { const t = String(m || '').trim(); if (t && !seen.has(norm(t))) seen.set(norm(t), t); };
-    (FAC.disciplinas || []).forEach(add);
+    termDiscs().forEach((d) => add(d.nome));
     (state.events || []).forEach((e) => add(e.materia));
     state.subjects.forEach((s) => add(s.materia));
     return Array.from(seen.values());
@@ -342,6 +358,7 @@
     else if (ui.tab === 'teste') renderTeste();
     else if (ui.tab === 'amigos') renderAmigos();
     else renderCalendar();
+    paintStudied();
     updateReadBar();
   }
 
@@ -350,7 +367,8 @@
      ========================================================= */
   const FILE_ICONS = { pdf: '📄', pptx: '📊', audio: '🎧', ppt: '📊', other: '📎' };
 
-  function renderTeoria() {
+  function renderTeoria() { renderTeoriaBody(); paintStudied(); }
+  function renderTeoriaBody() {
     const el = $('#tab-teoria');
     const subj = currentSubject();
     if (ui.teoriaMode === null) {
@@ -404,17 +422,6 @@
     const cur = currentSubject();
     const resume = cur && cur.library && !finishedToday(cur)
       ? `<button class="card resume-card" data-action="openSubject" data-id="${cur.id}"><span class="eyebrow">Continuar lendo</span><b>${esc(cur.title)}</b><span class="muted">${esc(cur.materia)}</span></button>` : '';
-    const cards = LIB.disciplinas.map((x) => {
-      const ready = readyTemas(x).length;
-      const done = x.temas.filter((t) => t.pronto && temaStudied(x.id, t.id)).length;
-      const pct = ready ? Math.round((done / ready) * 100) : 0;
-      return `<li><button class="disc ${ready ? '' : 'empty'}" data-action="openDisc" data-id="${x.id}">
-        <span class="d-ico" aria-hidden="true">${x.icone || '📘'}</span>
-        <span class="d-main"><span class="d-name">${esc(x.nome)}</span>
-          <span class="d-sub">${ready ? `${plural(ready, 'resumo', 'resumos')} · ${done} estudado${done === 1 ? '' : 's'}` : 'em breve'}</span>
-          ${ready ? `<span class="progress d-bar"><span style="width:${pct}%"></span></span>` : ''}</span>
-      </button></li>`;
-    }).join('');
     return `
     ${intensivePlanHTML()}
     <div class="lib">
@@ -425,9 +432,75 @@
       </section>
       ${track}
       ${resume}
-      <div class="section-title"><h2>Disciplinas${FAC.periodo ? ` · ${esc(FAC.periodo)}` : ''}</h2></div>
-      <ul class="discs">${cards}</ul>
+      ${LIB.termos.length > 1 ? `<div class="termo-switch" role="tablist" aria-label="Escolha o termo">${LIB.termos.map((t) =>
+        `<button role="tab" aria-selected="${t.id === termoAtual().id}" data-action="setTermo" data-id="${t.id}">${esc(t.nome)}</button>`).join('')}</div>` : ''}
+      <div class="section-title"><h2>Disciplinas · ${esc(termoAtual().nome)}${FAC.periodo ? ` · ${esc(FAC.periodo)}` : ''}</h2></div>
+      ${discMapHTML()}
     </div>`;
+  }
+
+  /* ---------- Mapa das disciplinas (cartões ligados por linhas) ----------
+     Celular: fileiras de 2 e 1 cartão, em zigue-zague.
+     Tablet/computador: fileiras de 3 e 2, mais espalhadas.
+     As duas versões vão no HTML e o CSS mostra a certa para a tela. */
+  function mapLayout(n, pattern, xs) {
+    const rows = [];
+    for (let i = 0, r = 0; i < n; r++) { const k = Math.min(pattern[r % pattern.length], n - i); rows.push(k); i += k; }
+    const nodes = [];
+    rows.forEach((k, r) => {
+      const set = xs[k] || xs[1];
+      for (let j = 0; j < k; j++) {
+        const jitterY = ((nodes.length * 37) % 5 - 2) * 0.05;        // leve desalinhamento, como desenho à mão
+        const jitterX = r % 2 && k > 1 ? (j ? 3 : -3) : 0;
+        nodes.push({ x: set[j] + jitterX, y: (r + 0.5 + jitterY) / rows.length * 100, row: r });
+      }
+    });
+    const edges = [];
+    nodes.forEach((a, i) => nodes.forEach((b, j) => {
+      if (j <= i) return;
+      const sameRowNext = a.row === b.row && j === i + 1;
+      const nextRowNear = b.row === a.row + 1 && Math.abs(a.x - b.x) <= 36;
+      if (sameRowNext || nextRowNear) edges.push([i, j]);
+    }));
+    return { rows: rows.length, nodes, edges };
+  }
+
+  function discMapHTML() {
+    const list = termDiscs();
+    const info = list.map((x) => {
+      const ready = readyTemas(x).length;
+      const done = x.temas.filter((t) => t.pronto && temaStudied(x.id, t.id)).length;
+      return { x, ready, done, all: ready > 0 && done >= ready };
+    });
+    const mob = mapLayout(list.length, [2, 1], { 1: [50], 2: [26, 74] });
+    const wide = mapLayout(list.length, [3, 2], { 1: [50], 2: [32, 68], 3: [14, 50, 86] });
+    const svg = (L, cls) => `<svg class="map-lines ${cls}" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${
+      L.edges.map(([i, j]) => {
+        const a = L.nodes[i], b = L.nodes[j];
+        const lit = info[i].all && info[j].all ? ' lit' : '';
+        return `<line class="${lit}" x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" vector-effect="non-scaling-stroke"/>`;
+      }).join('')}</svg>`;
+    const cards = info.map(({ x, ready, done, all }, i) => {
+      const m = mob.nodes[i], w = wide.nodes[i];
+      const sub = !ready ? 'em breve' : all ? '❤ estudado' : done ? `${done} de ${ready} estudados` : plural(ready, 'resumo', 'resumos');
+      return `<li class="map-node" style="--mx:${m.x}%;--my:${m.y}%;--wx:${w.x}%;--wy:${w.y}%">
+        <button class="disc-card ${all ? 'studied' : ''} ${ready ? '' : 'empty'}" data-action="openDisc" data-id="${x.id}" title="${esc(x.nome)}">
+          <span class="dc-pic" aria-hidden="true">${all ? '<span class="dc-check">✓</span>' : ''}${x.icone || '📘'}</span>
+          <span class="dc-name">${esc(x.curto || x.nome)}</span>
+          <span class="dc-sub">${sub}</span>
+        </button></li>`;
+    }).join('');
+    return `<div class="disc-map" style="--rows-m:${mob.rows};--rows-w:${wide.rows}">
+      ${svg(mob, 'for-mob')}${svg(wide, 'for-wide')}
+      <ul class="map-nodes">${cards}</ul>
+    </div>`;
+  }
+
+  /** Página fica rosa quando o resumo aberto já foi estudado (continua acessível). */
+  function paintStudied() {
+    const s = currentSubject();
+    const on = ui.tab === 'teoria' && ui.teoriaMode === 'reading' && s && s.library && !!s.finishedDay;
+    document.body.classList.toggle('estudado', !!on);
   }
 
   async function openTema(discId, temaId) {
@@ -541,7 +614,7 @@
       : readyTemas(disc);
     // O que revisar: os resumos da matéria; sem matéria (semana de provas), uma disciplina por vez
     const items = !AI_ON
-      ? (disc ? related.map((t) => ({ label: t.titulo })) : LIB.disciplinas.map((d) => ({ label: d.nome.replace(/ –.*$/, ''), sub: readyTemas(d).length ? plural(readyTemas(d).length, 'resumo', 'resumos') : 'em breve' })))
+      ? (disc ? related.map((t) => ({ label: t.titulo })) : termDiscs().map((d) => ({ label: d.nome.replace(/ –.*$/, ''), sub: readyTemas(d).length ? plural(readyTemas(d).length, 'resumo', 'resumos') : 'em breve' })))
       : e.materia
         ? related.map((s) => ({ label: s.title, id: s.id }))
         : materias().map((m) => {
@@ -568,7 +641,7 @@
     }
     const hasQuiz = AI_ON
       ? studySubjects().some((s) => s.quiz && s.quiz.length && (!e.materia || matchesMateria(s, e.materia)))
-      : (disc ? readyTemas(disc).length > 0 : LIB.disciplinas.some((d) => readyTemas(d).length));
+      : (disc ? readyTemas(disc).length > 0 : termDiscs().some((d) => readyTemas(d).length));
     const big = info.ongoing ? '📝' : info.days;
     return `
     <section class="card intensive-card" id="intensivePlan">
@@ -596,7 +669,7 @@
     if (!AI_ON) {
       // Biblioteca: questões de todos os temas prontos da disciplina (ou de todas, na semana de provas)
       const disc = materia ? discByName(materia) : null;
-      const discs = disc ? [disc] : LIB.disciplinas;
+      const discs = disc ? [disc] : termDiscs();
       const wanted = discs.flatMap((d) => readyTemas(d).map((t) => [d, t]));
       setBusy(true, 'Separando as questões…');
       const loaded = await Promise.all(wanted.map(([d, t]) => loadTema(d.id, t.id).then((x) => ({ title: x.titulo || t.titulo, quiz: x.questoes || [] })).catch(() => null)));
@@ -1401,6 +1474,7 @@
   function avatarHTML(p, size) {
     const name = (p.display_name || p.username || '?').trim();
     let h = 0; for (const ch of p.username || name) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    h = (300 + (h % 80)) % 360; // só tons de rosa/lilás (sem azul)
     return `<span class="avatar ${size || ''}" style="--h:${h}" aria-hidden="true">${esc(name.charAt(0).toUpperCase())}</span>`;
   }
   const profileLink = (username) => `${location.origin}${location.pathname}?perfil=${encodeURIComponent(username)}`;
@@ -1900,11 +1974,20 @@
     removeFile: (el) => { ui.files.splice(Number(el.dataset.i), 1); renderFileList(); },
     newMaterial: () => {
       const s = currentSubject();
-      if (s && s.library) ui.libDisc = s.id.slice(4).split('/')[0]; // volta para a disciplina do tema
+      if (s && s.library) { // volta para a disciplina do tema (ou para o mapa, se ela só tem um tema)
+        const d = findDisc(s.id.slice(4).split('/')[0]);
+        ui.libDisc = d && d.temas.length > 1 ? d.id : null;
+      }
       ui.teoriaMode = 'upload'; switchTab('teoria'); updateReadBar(); window.scrollTo(0, 0);
     },
-    openDisc: (el) => { ui.libDisc = el.dataset.id; renderTeoria(); window.scrollTo(0, 0); },
+    openDisc: (el) => {
+      const d = findDisc(el.dataset.id);
+      // disciplina com um único resumo: abre direto, sem passar pela lista de temas
+      if (d && d.temas.length === 1 && d.temas[0].pronto) { ui.libDisc = null; openTema(d.id, d.temas[0].id); return; }
+      ui.libDisc = el.dataset.id; renderTeoria(); window.scrollTo(0, 0);
+    },
     libHome: () => { ui.libDisc = null; renderTeoria(); window.scrollTo(0, 0); },
+    setTermo: (el) => { state.termo = el.dataset.id; ui.libDisc = null; save(); render(); },
     openTema: (el) => openTema(el.dataset.d, el.dataset.t),
     finishStudy,
     takeTest: () => {
