@@ -4,7 +4,8 @@
 window.AI = (function () {
   'use strict';
 
-  const DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', openai: 'gpt-4.1-mini' };
+  // Se um padrão sair do ar, o app descobre outro sozinho (ver "Escolha automática de modelo")
+  const DEFAULT_MODELS = { gemini: 'gemini-flash-latest', openai: 'gpt-4.1-mini' };
   const LIBS = {
     pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
     pdfWorker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
@@ -121,7 +122,14 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     const txt = await res.text();
     let json = null;
     try { json = JSON.parse(txt); } catch (_) { /* texto puro */ }
-    if (!res.ok) throw new Error(friendlyError(res.status, (json && json.error && (json.error.message || json.error)) || txt));
+    if (!res.ok) {
+      const raw = String((json && json.error && (json.error.message || json.error)) || txt);
+      const err = new Error(friendlyError(res.status, raw));
+      err.status = res.status;
+      // Modelo inexistente/desativado: o app tenta descobrir outro sozinho
+      err.modelMissing = res.status === 404 || (res.status === 400 && /model.*(not found|not supported|no longer|does not exist|deprecated)|unknown model|invalid model/i.test(raw));
+      throw err;
+    }
     return json;
   }
 
@@ -254,8 +262,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
   /* ---------------- Chamadas aos provedores ---------------- */
 
-  async function callGemini({ system, text, media = [], json, settings }) {
-    const model = settings.model || DEFAULT_MODELS.gemini;
+  async function callGemini({ system, text, media = [], json, settings }, model) {
     const parts = [{ text }];
     for (const m of media) parts.push(m.uri ? { file_data: { mime_type: m.mime, file_uri: m.uri } } : { inline_data: { mime_type: m.mime, data: m.data } });
     const body = {
@@ -277,8 +284,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     return out;
   }
 
-  async function callOpenAI({ system, text, json, settings }) {
-    const model = settings.model || DEFAULT_MODELS.openai;
+  async function callOpenAI({ system, text, json, settings }, model) {
     const res = await safeFetch(`${OPENAI}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
@@ -293,10 +299,86 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     return out;
   }
 
-  function call(opts) {
-    if (opts.settings.provider === 'gemini') return callGemini(opts);
-    if (opts.settings.provider === 'openai') return callOpenAI(opts);
-    throw new Error('Nenhum provedor de IA configurado.');
+  /* ---------------- Escolha automática de modelo ----------------
+     Os provedores desativam modelos com frequência. Se o modelo pedido
+     não existir mais, perguntamos à API quais a chave pode usar, escolhemos
+     o melhor e guardamos a troca neste navegador. */
+  const MODEL_CACHE = 'pulso.modelFallback';
+
+  function readModelCache() { try { return JSON.parse(localStorage.getItem(MODEL_CACHE)) || {}; } catch (_) { return {}; } }
+
+  function resolveModel(settings) {
+    const wanted = (settings.model || '').trim() || DEFAULT_MODELS[settings.provider];
+    const cached = readModelCache()[settings.provider];
+    return cached && cached.for === wanted ? cached.use : wanted;
+  }
+
+  function rememberModel(settings, wanted, use) {
+    const c = readModelCache();
+    c[settings.provider] = { for: wanted, use, at: new Date().toISOString() };
+    try { localStorage.setItem(MODEL_CACHE, JSON.stringify(c)); } catch (_) { /* ignora */ }
+  }
+
+  const versionOf = (name) => parseFloat((String(name).match(/(\d+(?:\.\d+)?)/) || [])[1] || 0);
+
+  /** Escolhe o melhor modelo Gemini "flash" de texto entre os disponíveis. */
+  function pickGemini(names) {
+    const notText = /(image|tts|audio|native|live|embed|vision|robotics|computer|learnlm|gemma|aqa|veo|imagen|nano)/i;
+    const flash = names.filter((n) => /^gemini-/i.test(n) && /flash/i.test(n) && !notText.test(n));
+    const score = (n) => {
+      let s = versionOf(n) * 100;
+      if (/latest/i.test(n)) s -= 30;                 // apelidos mudam sozinhos: preferir nome fixo
+      if (/preview|exp/i.test(n)) s -= 60;           // prefere versões estáveis
+      if (/lite/i.test(n)) s -= 8;                   // flash normal resume melhor que o lite
+      if (/-\d{2}-\d{4}$|-\d{3}$/.test(n)) s -= 2;   // prefere o nome curto ao datado
+      return s;
+    };
+    flash.sort((a, b) => score(b) - score(a));
+    return flash[0] || names.find((n) => /^gemini-/i.test(n) && !notText.test(n)) || null;
+  }
+
+  /** Escolhe o melhor modelo de chat OpenAI barato entre os disponíveis. */
+  function pickOpenAI(ids) {
+    const chat = ids.filter((n) => /^gpt-\d/i.test(n) && !/(audio|realtime|search|transcribe|tts|image|instruct|codex|nano)/i.test(n));
+    const score = (n) => {
+      let s = versionOf(n) * 100;
+      if (/mini/i.test(n)) s += 50;                  // bom e barato para resumo + questões
+      if (/preview|\d{4}-\d{2}-\d{2}/.test(n)) s -= 20;
+      return s;
+    };
+    chat.sort((a, b) => score(b) - score(a));
+    return chat[0] || null;
+  }
+
+  async function discoverModel(settings) {
+    if (settings.provider === 'gemini') {
+      const j = await readJson(await safeFetch(`${GEMINI}/v1beta/models?pageSize=1000`, { headers: { 'x-goog-api-key': settings.apiKey } }));
+      const names = (j.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+        .map((m) => m.name.replace(/^models\//, ''));
+      return pickGemini(names);
+    }
+    const j = await readJson(await safeFetch(`${OPENAI}/models`, { headers: { Authorization: `Bearer ${settings.apiKey}` } }));
+    return pickOpenAI((j.data || []).map((m) => m.id));
+  }
+
+  async function call(opts) {
+    const { settings } = opts;
+    const fn = settings.provider === 'gemini' ? callGemini : settings.provider === 'openai' ? callOpenAI : null;
+    if (!fn) throw new Error('Nenhum provedor de IA configurado.');
+    const wanted = (settings.model || '').trim() || DEFAULT_MODELS[settings.provider];
+    const model = resolveModel(settings);
+    try {
+      return await fn(opts, model);
+    } catch (e) {
+      if (!e.modelMissing) throw e;
+      const alt = await discoverModel(settings).catch(() => null);
+      if (!alt || alt === model) throw new Error(`O modelo "${model}" não está disponível para a sua chave e não encontrei outro. Confira o nome do modelo em ⚙️ (ou deixe em branco).`);
+      console.info(`[Pulso] Modelo "${model}" indisponível; usando "${alt}".`);
+      const out = await fn(opts, alt);
+      rememberModel(settings, wanted, alt);
+      return out;
+    }
   }
 
   /* ---------------- Tarefas de alto nível ---------------- */
