@@ -220,13 +220,22 @@ window.Cloud = (function () {
   }
 
   let room = null;
-  /** Recebe mensagens novas e apagadas em tempo real. */
-  function joinRoom({ onInsert, onDelete }) {
+  /** Recebe mensagens novas/apagadas, quem está online e quem está digitando, em tempo real. */
+  function joinRoom({ onInsert, onDelete, onPresence, onTyping }) {
     if (room || !sb) return;
-    room = sb.channel('sala-geral')
-      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => onInsert && onInsert(p.new))
+    const ch = sb.channel('sala-geral', { config: { presence: { key: uid() || 'anon' }, broadcast: { self: false } } });
+    room = ch;
+    ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => onInsert && onInsert(p.new))
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => onDelete && p.old && onDelete(p.old.id))
-      .subscribe();
+      .on('presence', { event: 'sync' }, () => onPresence && onPresence(Object.keys(ch.presenceState()).length))
+      .on('broadcast', { event: 'typing' }, (msg) => onTyping && onTyping(msg.payload))
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') ch.track({ at: Date.now() }).catch(() => {});
+      });
+  }
+  function typing(name) {
+    if (!room || !uid()) return;
+    room.send({ type: 'broadcast', event: 'typing', payload: { id: uid(), name: String(name || '').slice(0, 40) } }).catch(() => {});
   }
   function leaveRoom() { if (room && sb) { sb.removeChannel(room); } room = null; }
 
@@ -234,6 +243,6 @@ window.Cloud = (function () {
     configured, requireLogin, requireInvite, init, signUp, signIn, signOut, resetPassword, updatePassword,
     ensureProfile, updateProfile, pushDays, daysFor, myDays,
     following, followersCount, follow, unfollow, search, profileByUsername,
-    messages, sendMessage, deleteMessage, reportMessage, joinRoom, leaveRoom
+    messages, sendMessage, deleteMessage, reportMessage, joinRoom, leaveRoom, typing
   });
 })();

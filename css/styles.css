@@ -135,9 +135,9 @@ html[data-theme="dark"] .demo-badge { color: #f0c75e; }
   position: fixed; z-index: 30;
   left: 50%; transform: translateX(-50%);
   bottom: calc(10px + env(safe-area-inset-bottom));
-  width: min(440px, calc(100% - 20px));
+  width: min(480px, calc(100% - 16px));
   height: var(--tabbar-h);
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px;
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 6px;
   background: color-mix(in srgb, var(--surface) 92%, transparent);
   backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--line); border-radius: 22px; box-shadow: var(--shadow);
@@ -1021,6 +1021,40 @@ html[data-theme="dark"] .msg.mine .msg-meta, html[data-theme="dark"] .msg.mine .
 }
 .chat-form textarea:focus { outline: 2px solid color-mix(in srgb, var(--brand) 45%, transparent); outline-offset: 0; border-color: var(--brand); }
 .chat-send { flex: none; width: 44px; height: 44px; padding: 0; border-radius: 50%; font-size: 1.1rem; }
+
+/* Aba Chat: ocupa a tela como um app de mensagens */
+body.chat-on .disclaimer { display: none; }
+body.chat-on main.container { padding-bottom: 0; }
+body.chat-on .chat-card {
+  height: calc(100dvh - var(--topbar-h) - var(--tabbar-h) - 44px - env(safe-area-inset-bottom));
+  min-height: 420px; max-width: 900px;
+}
+body.chat-on .chat-list { flex: 1; height: auto; min-height: 0; }
+.chat-head { padding: 12px 14px 10px; }
+.chat-logo { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 14px; background: linear-gradient(135deg, var(--baby), var(--brand)); font-size: 1.2rem; }
+.chat-title { flex: 1; min-width: 0; }
+.chat-presence { margin: 2px 0 0; font-size: .8rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.dot-live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 color-mix(in srgb, var(--ok) 60%, transparent); animation: pulse-live 1.8s infinite; }
+@keyframes pulse-live { 70% { box-shadow: 0 0 0 7px transparent; } 100% { box-shadow: 0 0 0 0 transparent; } }
+.chat-info { flex: none; font-size: 1.05rem; }
+.chat-rules { margin: 0 14px 10px; }
+.chat-typing { margin: 0; min-height: 22px; padding: 3px 16px 0; font-size: .78rem; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.typing-dots { display: inline-flex; gap: 3px; }
+.typing-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--brand); animation: typing-bounce 1.1s infinite; }
+.typing-dots i:nth-child(2) { animation-delay: .15s; }
+.typing-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes typing-bounce { 0%, 60%, 100% { transform: translateY(0); opacity: .5; } 30% { transform: translateY(-4px); opacity: 1; } }
+.chat-chips { display: flex; gap: 6px; overflow-x: auto; padding: 4px 12px 2px; scrollbar-width: none; background: var(--surface); }
+.chat-chips::-webkit-scrollbar { display: none; }
+.chip-tag { flex: none; border: 1px solid var(--line); background: var(--surface-2); color: var(--ink-2); border-radius: 999px; padding: 5px 11px; font: inherit; font-size: .78rem; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background .15s, border-color .15s, transform .1s; }
+.chip-tag:active { transform: scale(.96); }
+.chip-tag.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+html[data-theme="dark"] .chip-tag.on { color: #2a0f1a; }
+.msg-tag { display: inline-block; margin: 1px 0 4px; padding: 2px 8px; border-radius: 999px; font-size: .72rem; font-weight: 800; background: hsl(var(--h) 80% 92%); color: hsl(var(--h) 55% 35%); }
+html[data-theme="dark"] .msg-tag { background: hsl(var(--h) 35% 24%); color: hsl(var(--h) 85% 82%); }
+.msg.mine .msg-tag { background: rgba(255, 255, 255, .25); color: inherit; }
+.msg.pop { animation: msg-in .25s ease-out; }
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
 /* Configurações: escolha de tema */
 .theme-field { border: 0; padding: 0; margin: 0 0 14px; min-width: 0; }

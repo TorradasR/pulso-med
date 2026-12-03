@@ -237,3 +237,7 @@ returns boolean language sql stable security definer set search_path = public as
   );
 $$;
 grant execute on function public.check_invite(text) to anon, authenticated;
+
+-- Faz o app enxergar na hora as tabelas novas (sem isso pode aparecer
+-- "Could not find the table ... in the schema cache")
+notify pgrst, 'reload schema';

@@ -100,10 +100,10 @@
       sort: 'month', results: null, searching: false,
       authMode: 'login', recovery: false, notice: '', pendingFollow: null
     },
-    // Sala geral (grupo dos estudantes) dentro da aba Amigos
+    // Aba Chat: sala geral da turma
     chat: {
-      view: sessionStorage.getItem('pulso.amigosView') || 'grupo',   // 'grupo' | 'amigos'
-      msgs: null, loading: false, error: '', sending: false, draft: '', hasMore: true, older: false, unread: 0
+      msgs: null, loading: false, error: '', sending: false, draft: '', hasMore: true, older: false, unread: 0,
+      tag: null, online: 0, typing: {}, rulesHidden: false
     }
   };
 
@@ -363,7 +363,9 @@
     if (ui.tab === 'teoria') renderTeoria();
     else if (ui.tab === 'teste') renderTeste();
     else if (ui.tab === 'amigos') renderAmigos();
+    else if (ui.tab === 'chat') renderChat();
     else renderCalendar();
+    document.body.classList.toggle('chat-on', ui.tab === 'chat');
     paintStudied();
     updateReadBar();
   }
@@ -1548,6 +1550,7 @@
     renderHeader();
     if ($('#accountDialog').open) renderAccount();
     if (ui.tab === 'amigos') renderAmigos();
+    if (ui.tab === 'chat') renderChat();
   }
 
   async function onAuth(event, user) {
@@ -1592,6 +1595,7 @@
         if (id !== user.id) { await Cloud.follow(id); c.friends = null; toast('Pronto! Agora você acompanha esse perfil.'); }
       }
       if (ui.tab === 'amigos') loadFriends(true);
+      loadChat(); // entra na sala já no login: avisa mensagens novas na aba Chat
     } catch (e) {
       console.error(e);
       toast(e.message, 'error');
@@ -1783,20 +1787,12 @@
     const el = $('#tab-amigos');
     const c = ui.cloud;
     const mine = statsFromDays(Object.keys(state.hearts));
-    const grupo = ui.chat.view === 'grupo';
     const hero = `
       <section class="hero">
         <p class="eyebrow">Comunidade</p>
-        <h1>${grupo ? 'Converse com a turma' : 'Estudar junto dá mais vontade'}</h1>
-        <p class="lede">${grupo
-          ? 'Tire dúvidas, combine estudos e troque ideias sobre as matérias com os outros estudantes.'
-          : 'Crie sua conta, siga os colegas da turma e acompanhe quem está mantendo a ofensiva de corações.'}</p>
-      </section>
-      <div class="seg amigos-seg" role="tablist" aria-label="Comunidade">
-        <button role="tab" aria-selected="${grupo}" class="${grupo ? 'on' : ''}" data-action="amigosView" data-view="grupo">💬 Grupo da turma${ui.chat.unread && !grupo ? ` <span class="seg-badge">${ui.chat.unread > 9 ? '9+' : ui.chat.unread}</span>` : ''}</button>
-        <button role="tab" aria-selected="${!grupo}" class="${!grupo ? 'on' : ''}" data-action="amigosView" data-view="amigos">👥 Amigos e ranking</button>
-      </div>`;
-    if (grupo) { el.innerHTML = hero + chatShellHTML(); paintChat(true); return; }
+        <h1>Estudar junto dá mais vontade</h1>
+        <p class="lede">Crie sua conta, siga os colegas da turma e acompanhe quem está mantendo a ofensiva de corações.</p>
+      </section>`;
     const myStatsCard = (extra) => `
       <div class="card me-card">
         <div class="me-top">
@@ -1914,11 +1910,18 @@
   }
 
   /* ---------------- Sala geral (grupo dos estudantes) ---------------- */
+  function renderChat() {
+    const el = $('#tab-chat');
+    el.innerHTML = chatShellHTML();
+    paintChat(true);
+    paintPresence();
+  }
+
   function chatShellHTML() {
     const c = ui.cloud;
     if (!Cloud.configured()) {
       return `<div class="card info-card"><h2>Contas ainda não ativadas</h2>
-        <p class="muted">O grupo da turma usa o servidor de contas (Supabase). Quando ele estiver ligado, a conversa aparece aqui.</p></div>`;
+        <p class="muted">O chat da turma usa o servidor de contas (Supabase). Quando ele estiver ligado, a conversa aparece aqui.</p></div>`;
     }
     if (c.status === 'loading') return '<p class="muted">Conectando…</p>';
     if (c.status === 'error') return emptyHTML('📡', 'Sem conexão com as contas', esc(c.error), '<button class="btn primary" data-action="retryCloud">Tentar de novo</button>');
@@ -1932,13 +1935,18 @@
           <button class="btn ghost" data-action="openAccount" data-mode="login">Já tenho conta</button>
         </div></div>`;
     }
+    const chips = termDiscs().map((d) =>
+      `<button type="button" class="chip-tag ${ui.chat.tag === d.curto ? 'on' : ''}" data-action="chatTag" data-tag="${esc(d.curto)}">${d.icone || '📚'} ${esc(d.curto)}</button>`).join('');
     return `<div class="card chat-card">
       <div class="chat-head">
-        <div><h2>Sala geral</h2><p class="muted">Todos os estudantes do Pulso</p></div>
-        <span class="live-pill" title="Mensagens chegam na hora">● ao vivo</span>
+        <span class="chat-logo" aria-hidden="true">💬</span>
+        <div class="chat-title"><h2>Sala geral da turma</h2><p id="chatPresence" class="chat-presence">conectando…</p></div>
+        <button class="icon-btn chat-info" data-action="chatRules" aria-label="Regras do chat" title="Regras do chat">ⓘ</button>
       </div>
-      <p class="chat-rules">🤝 Respeito sempre · 🔒 Nunca poste nomes, fotos ou dados de pacientes</p>
+      <p class="chat-rules" ${ui.chat.rulesHidden ? 'hidden' : ''}>🤝 Respeito sempre · 🔒 Nunca poste nomes, fotos ou dados de pacientes</p>
       <div class="chat-list" id="chatList" aria-live="polite"></div>
+      <p class="chat-typing" id="chatTyping" aria-live="polite"></p>
+      <div class="chat-chips" role="group" aria-label="Marcar a matéria da mensagem">${chips}</div>
       <form id="chatForm" class="chat-form">
         <textarea id="chatInput" name="body" rows="1" maxlength="1000" placeholder="Mensagem para a turma…" aria-label="Escreva uma mensagem para a turma"></textarea>
         <button class="btn primary chat-send" type="submit" aria-label="Enviar mensagem" ${ui.chat.sending ? 'disabled' : ''}>➤</button>
@@ -1974,16 +1982,18 @@
       ? `<button class="link chat-older" data-action="olderChat">${ch.older ? 'Carregando…' : '↑ Mensagens anteriores'}</button>` : '';
     if (!ch.msgs.length) html += '<div class="chat-empty"><div class="emoji">👋</div><p>Ninguém falou ainda. Que tal começar a conversa?</p></div>';
     let lastDay = '', last = null;
+    const seen = ch.seenMax || 0;
+    ch.seenMax = ch.msgs.reduce((a, m) => Math.max(a, Number(m.id) || 0), seen);
     for (const m of ch.msgs) {
       const day = chatDay(m.created_at);
       if (day !== lastDay) { html += `<div class="chat-day"><span>${esc(day)}</span></div>`; lastDay = day; last = null; }
       const mine = m.user_id === me;
       const grouped = last && last.user_id === m.user_id && (new Date(m.created_at) - new Date(last.created_at)) < 5 * 60000;
-      html += `<div class="msg ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''}" data-id="${m.id}">
+      html += `<div class="msg ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''} ${seen && m.id > seen ? 'pop' : ''}" data-id="${m.id}">
         ${mine || grouped ? '<span class="msg-av"></span>' : `<span class="msg-av">${avatarHTML(m)}</span>`}
         <div class="msg-bubble">
           ${mine || grouped ? '' : `<span class="msg-who">${esc(m.display_name || m.username)} <small>@${esc(m.username)}</small></span>`}
-          <p class="msg-text">${esc(m.body).replace(/\n/g, '<br>')}</p>
+          ${msgBodyHTML(m.body)}
           <span class="msg-meta">${chatTime(m.created_at)}
             ${mine
               ? `<button class="msg-act" data-action="deleteMsg" data-id="${m.id}" aria-label="Apagar mensagem">Apagar</button>`
@@ -1999,8 +2009,41 @@
     else if (ch.keepPos) { list.scrollTop = prevTop + (list.scrollHeight - prevH); ch.keepPos = false; }
   }
 
+  /** "[Matéria] texto" vira uma etiqueta colorida + o texto */
+  const TAG_RE = /^\[([^\]\n]{1,30})\]\s*/;
+  function msgBodyHTML(body) {
+    const t = String(body || '').match(TAG_RE);
+    const rest = t ? body.slice(t[0].length) : body;
+    let h = 0; if (t) for (const ch of t[1]) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    return (t ? `<span class="msg-tag" style="--h:${300 + (h % 80)}">📚 ${esc(t[1])}</span>` : '') +
+      `<p class="msg-text">${esc(rest).replace(/\n/g, '<br>')}</p>`;
+  }
+
+  /** "12 online agora" e "Ana está digitando…" */
+  function paintPresence() {
+    const p = $('#chatPresence');
+    if (p) {
+      const n = ui.chat.online;
+      p.innerHTML = n ? `<span class="dot-live"></span>${n === 1 ? 'só você online agora' : `${n} online agora`}` : 'conectando…';
+    }
+    const t = $('#chatTyping');
+    if (t) {
+      const names = Object.values(ui.chat.typing || {}).map((x) => x.name);
+      t.innerHTML = !names.length ? '' :
+        `<span class="typing-dots"><i></i><i></i><i></i></span> ${esc(names.length === 1 ? names[0] + ' está digitando…' : names.length === 2 ? names.join(' e ') + ' estão digitando…' : 'Várias pessoas estão digitando…')}`;
+    }
+  }
+
+  let lastTypingSent = 0;
+  function sendTyping() {
+    const now = Date.now();
+    if (now - lastTypingSent < 2500 || !ui.cloud.profile) return;
+    lastTypingSent = now;
+    Cloud.typing && Cloud.typing(ui.cloud.profile.display_name || '@' + ui.cloud.profile.username);
+  }
+
   function updateChatBadge() {
-    const btn = document.querySelector('.tab-btn[data-tab="amigos"]');
+    const btn = document.querySelector('.tab-btn[data-tab="chat"]');
     if (!btn) return;
     let b = btn.querySelector('.tab-badge');
     if (!b) { b = document.createElement('span'); b.className = 'tab-badge'; b.setAttribute('aria-label', 'mensagens novas'); btn.appendChild(b); }
@@ -2008,7 +2051,7 @@
     b.hidden = !n; b.textContent = n > 9 ? '9+' : String(n);
   }
 
-  const chatVisible = () => ui.tab === 'amigos' && ui.chat.view === 'grupo' && !document.hidden;
+  const chatVisible = () => ui.tab === 'chat' && !document.hidden;
 
   async function loadChat() {
     const ch = ui.chat;
@@ -2018,8 +2061,17 @@
       ch.msgs = await Cloud.messages();
       ch.hasMore = ch.msgs.length >= 50;
       Cloud.joinRoom({
+        onPresence: (n) => { ch.online = n; paintPresence(); },
+        onTyping: (who) => {
+          if (!who || who.id === (ui.cloud.user && ui.cloud.user.id)) return;
+          ch.typing = ch.typing || {};
+          clearTimeout((ch.typing[who.id] || {}).timer);
+          ch.typing[who.id] = { name: who.name, timer: setTimeout(() => { delete ch.typing[who.id]; paintPresence(); }, 4000) };
+          paintPresence();
+        },
         onInsert: (m) => {
           if (!ch.msgs || ch.msgs.some((x) => x.id === m.id)) return;
+          if (ch.typing && ch.typing[m.user_id]) { clearTimeout(ch.typing[m.user_id].timer); delete ch.typing[m.user_id]; paintPresence(); }
           ch.msgs.push(m);
           if (chatVisible()) paintChat();
           else if (m.user_id !== (ui.cloud.user && ui.cloud.user.id)) { ch.unread++; updateChatBadge(); }
@@ -2057,17 +2109,19 @@
     const input = form.querySelector('textarea');
     const text = input.value.trim();
     if (!text || ch.sending) return;
-    ch.sending = true; form.querySelector('button').disabled = true;
+    ch.sending = true; form.querySelector('button[type="submit"]').disabled = true;
     try {
-      const m = await Cloud.sendMessage(text);
+      const m = await Cloud.sendMessage(ch.tag && !TAG_RE.test(text) ? `[${ch.tag}] ${text}` : text);
       input.value = ''; ch.draft = ''; autoGrow(input);
+      ch.tag = null; document.querySelectorAll('.chip-tag.on').forEach((b) => b.classList.remove('on'));
+      input.placeholder = 'Mensagem para a turma…';
       if (ch.msgs && !ch.msgs.some((x) => x.id === m.id)) ch.msgs.push(m);
       ch.stick = true; paintChat();
     } catch (e) {
       toast(e.message, 'error');
     } finally {
       ch.sending = false;
-      const b = $('#chatForm button'); if (b) b.disabled = false;
+      const b = $('#chatForm button[type="submit"]'); if (b) b.disabled = false;
       const i = $('#chatInput'); if (i && matchMedia('(hover: hover)').matches) i.focus();
     }
   }
@@ -2092,7 +2146,8 @@
 
   function resetChat() {
     Cloud.leaveRoom && Cloud.configured() && Cloud.leaveRoom();
-    Object.assign(ui.chat, { msgs: null, loading: false, error: '', sending: false, hasMore: true, older: false, unread: 0 });
+    Object.values(ui.chat.typing || {}).forEach((t) => clearTimeout(t.timer));
+    Object.assign(ui.chat, { msgs: null, loading: false, error: '', sending: false, hasMore: true, older: false, unread: 0, online: 0, typing: {}, seenMax: 0 });
     updateChatBadge();
   }
 
@@ -2268,7 +2323,17 @@
     },
     tabFromDialog: (el) => { el.closest('dialog').close(); switchTab(el.dataset.tab); },
     sortRanking: (el) => { ui.cloud.sort = el.dataset.sort; renderAmigos(); },
-    amigosView: (el) => { ui.chat.view = el.dataset.view; sessionStorage.setItem('pulso.amigosView', ui.chat.view); renderAmigos(); },
+    chatTag: (el) => {
+      const ch = ui.chat, tag = el.dataset.tag;
+      ch.tag = ch.tag === tag ? null : tag;
+      document.querySelectorAll('.chip-tag').forEach((b) => b.classList.toggle('on', b.dataset.tag === ch.tag));
+      const i = $('#chatInput');
+      if (i) { i.placeholder = ch.tag ? `Pergunta ou dica sobre ${ch.tag}…` : 'Mensagem para a turma…'; i.focus(); }
+    },
+    chatRules: () => {
+      ui.chat.rulesHidden = !ui.chat.rulesHidden;
+      const r = $('.chat-rules'); if (r) r.hidden = ui.chat.rulesHidden;
+    },
     reloadChat: () => { ui.chat.msgs = null; ui.chat.error = ''; paintChat(); },
     olderChat,
     deleteMsg: (el) => deleteMsg(el.dataset.id),
@@ -2296,7 +2361,7 @@
 
   document.addEventListener('input', (e) => {
     if (e.target.name === 'theme' && e.target.closest('#settingsForm')) { setTheme(e.target.value); return; }
-    if (e.target.id === 'chatInput') { ui.chat.draft = e.target.value; autoGrow(e.target); }
+    if (e.target.id === 'chatInput') { ui.chat.draft = e.target.value; autoGrow(e.target); if (e.target.value.trim()) sendTyping(); }
     else if (e.target.id === 'notes') { ui.notes = e.target.value; updateGenBtn(); }
     else if (e.target.id === 'titleInput') ui.title = e.target.value;
     else if (e.target.id === 'materiaInput') ui.materia = e.target.value;
@@ -2361,6 +2426,6 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
 
   /* ---------------- Início ---------------- */
-  switchTab(['teoria', 'teste', 'calendario', 'amigos'].includes(ui.tab) ? ui.tab : 'teoria');
+  switchTab(['teoria', 'teste', 'calendario', 'chat', 'amigos'].includes(ui.tab) ? ui.tab : 'teoria');
   initCloud();
 })();
