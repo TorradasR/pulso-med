@@ -111,7 +111,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     const m = String(msg || '');
     if (/api key not valid|invalid api key|incorrect api key|API_KEY_INVALID/i.test(m) || status === 401) return 'Chave de API inválida. Confira nas Configurações (⚙️).';
     if (status === 403) return 'O provedor recusou a chave (sem permissão para esse modelo ou recurso).';
-    if (status === 404) return 'Modelo não encontrado. Confira o nome do modelo nas Configurações.';
+    if (status === 404) return 'O modelo de IA não está disponível para a sua chave. Tente de novo em instantes.';
     if (status === 429) return 'Limite de uso da API atingido. Espere um pouco ou confira o saldo/cota da sua conta.';
     if (status === 413) return 'Arquivo grande demais para o provedor.';
     if (status >= 500) return 'O provedor de IA está instável agora. Tente de novo em instantes.';
@@ -126,6 +126,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
       const raw = String((json && json.error && (json.error.message || json.error)) || txt);
       const err = new Error(friendlyError(res.status, raw));
       err.status = res.status;
+      err.raw = raw;
       // Modelo inexistente/desativado: o app tenta descobrir outro sozinho
       err.modelMissing = res.status === 404 || (res.status === 400 && /model.*(not found|not supported|no longer|does not exist|deprecated)|unknown model|invalid model/i.test(raw));
       throw err;
@@ -308,7 +309,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
   function readModelCache() { try { return JSON.parse(localStorage.getItem(MODEL_CACHE)) || {}; } catch (_) { return {}; } }
 
   function resolveModel(settings) {
-    const wanted = (settings.model || '').trim() || DEFAULT_MODELS[settings.provider];
+    const wanted = DEFAULT_MODELS[settings.provider];
     const cached = readModelCache()[settings.provider];
     return cached && cached.for === wanted ? cached.use : wanted;
   }
@@ -350,34 +351,71 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     return chat[0] || null;
   }
 
-  async function discoverModel(settings) {
+  /** Lista os modelos que a chave pode usar (nomes limpos). */
+  async function listModels(settings) {
     if (settings.provider === 'gemini') {
       const j = await readJson(await safeFetch(`${GEMINI}/v1beta/models?pageSize=1000`, { headers: { 'x-goog-api-key': settings.apiKey } }));
-      const names = (j.models || [])
+      return (j.models || [])
         .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
         .map((m) => m.name.replace(/^models\//, ''));
-      return pickGemini(names);
     }
     const j = await readJson(await safeFetch(`${OPENAI}/models`, { headers: { Authorization: `Bearer ${settings.apiKey}` } }));
-    return pickOpenAI((j.data || []).map((m) => m.id));
+    return (j.data || []).map((m) => m.id);
+  }
+
+  /** Melhor modelo disponível, pulando os da lista `avoid`. */
+  async function discoverModel(settings, avoid = []) {
+    const names = (await listModels(settings)).filter((n) => !avoid.includes(n));
+    return settings.provider === 'gemini' ? pickGemini(names) : pickOpenAI(names);
+  }
+
+  const isBusy = (e) => e && (e.status >= 500 || e.status === 429 && /overload|unavailable|try again|high demand/i.test(e.raw || ''));
+
+  function busyNote(text) {
+    const el = typeof document !== 'undefined' && document.getElementById('busyMsg');
+    if (el) el.textContent = text;
+  }
+
+  /** Chama o modelo; se o provedor estiver sobrecarregado, espera e tenta de novo. */
+  async function withRetry(fn, opts, model) {
+    const waits = [2000, 5000];
+    for (let i = 0; ; i++) {
+      try { return await fn(opts, model); } catch (e) {
+        if (!isBusy(e) || i >= waits.length) throw e;
+        busyNote(`A IA está ocupada, tentando de novo (${i + 2}/${waits.length + 1})…`);
+        await sleep(waits[i]);
+      }
+    }
   }
 
   async function call(opts) {
     const { settings } = opts;
     const fn = settings.provider === 'gemini' ? callGemini : settings.provider === 'openai' ? callOpenAI : null;
     if (!fn) throw new Error('Nenhum provedor de IA configurado.');
-    const wanted = (settings.model || '').trim() || DEFAULT_MODELS[settings.provider];
+    const wanted = DEFAULT_MODELS[settings.provider];
     const model = resolveModel(settings);
     try {
-      return await fn(opts, model);
+      return await withRetry(fn, opts, model);
     } catch (e) {
-      if (!e.modelMissing) throw e;
-      const alt = await discoverModel(settings).catch(() => null);
-      if (!alt || alt === model) throw new Error(`O modelo "${model}" não está disponível para a sua chave e não encontrei outro. Confira o nome do modelo em ⚙️ (ou deixe em branco).`);
-      console.info(`[Pulso] Modelo "${model}" indisponível; usando "${alt}".`);
-      const out = await fn(opts, alt);
-      rememberModel(settings, wanted, alt);
-      return out;
+      if (e.modelMissing) {
+        const alt = await discoverModel(settings, [model]).catch(() => null);
+        if (!alt) throw new Error('Não encontrei um modelo de IA disponível para a sua chave. Confira a chave em ⚙️.');
+        console.info(`[Pulso] Modelo "${model}" indisponível; usando "${alt}".`);
+        const out = await withRetry(fn, opts, alt);
+        rememberModel(settings, wanted, alt);
+        return out;
+      }
+      if (isBusy(e)) {
+        // Continua sobrecarregado: tenta um modelo diferente só desta vez
+        const alt = await discoverModel(settings, [model, wanted]).catch(() => null);
+        if (alt) {
+          console.info(`[Pulso] "${model}" sobrecarregado; tentando "${alt}".`);
+          busyNote('A IA está ocupada, tentando outro modelo…');
+          try { return await withRetry(fn, opts, alt); } catch (e2) { if (!isBusy(e2)) throw e2; }
+        }
+        throw new Error('Os servidores da IA estão sobrecarregados agora (acontece em horários de pico, principalmente no plano grátis). Espere 1 ou 2 minutos e tente de novo.');
+      }
+      throw e;
     }
   }
 
