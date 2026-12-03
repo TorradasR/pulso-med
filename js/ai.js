@@ -141,21 +141,100 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
   /* ---------------- Extração de conteúdo ---------------- */
 
-  async function extractPdf(file) {
+  const PAGE_MIN_TEXT = 60;      // menos que isso (sem espaços) = página sem texto útil
+  const MAX_IMAGE_PAGES = 25;    // páginas-imagem enviadas soltas; acima disso vai o PDF inteiro (só Gemini)
+  const OPENAI_MAX_IMAGES = 20;
+  let lastReport = [];           // o que foi enviado de cada PDF (para conferência/testes)
+
+  async function openPdf(file) {
     await loadScript(LIBS.pdfjs);
     const lib = window.pdfjsLib;
     lib.GlobalWorkerOptions.workerSrc = LIBS.pdfWorker;
-    const pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+    return lib.getDocument({ data: await file.arrayBuffer() }).promise;
+  }
+
+  /** Junta o texto de uma página respeitando as quebras de linha do PDF. */
+  function pageText(tc) {
+    let text = '';
+    for (const it of tc.items) text += it.str + (it.hasEOL ? '\n' : ' ');
+    return text
+      .replace(/[ \t ]+/g, ' ')
+      .replace(/(\p{L})-\s*\n\s*(\p{Ll})/gu, '$1$2')   // palavra hifenizada no fim da linha
+      .split('\n').map((l) => l.trim()).filter(Boolean);
+  }
+
+  /** Remove cabeçalhos/rodapés que se repetem e números de página soltos. */
+  function cleanPages(pages) {
+    const norm = (l) => l.toLowerCase().replace(/\d+/g, '#').replace(/\s+/g, ' ').trim();
+    const withText = pages.filter((p) => p.lines.length);
+    const count = new Map();
+    if (withText.length >= 4) {
+      for (const p of withText) {
+        const edges = new Set([...p.lines.slice(0, 2), ...p.lines.slice(-2)].map(norm));
+        for (const k of edges) count.set(k, (count.get(k) || 0) + 1);
+      }
+    }
+    const repeated = (l) => (count.get(norm(l)) || 0) >= Math.max(3, withText.length * 0.5);
+    const pageNum = /^(p[áa]g(ina)?\.?\s*)?\d{1,4}(\s*(\/|de|of)\s*\d{1,4})?$/i;
+    for (const p of pages) {
+      p.lines = p.lines.filter((l, i) => {
+        const edge = i < 2 || i >= p.lines.length - 2;
+        return !(pageNum.test(l) || (edge && repeated(l)));
+      });
+      p.text = p.lines.join('\n');
+    }
+    return pages;
+  }
+
+  /**
+   * Lê o PDF página por página.
+   * Devolve o texto limpo e a lista de páginas que não têm texto mas têm imagem
+   * (escaneadas, fotos de quadro, slides que são só figura).
+   */
+  async function extractPdf(file, onStep = () => {}) {
+    const pdf = await openPdf(file);
+    const OPS = window.pdfjsLib.OPS;
+    const imageOps = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintJpegXObject, OPS.paintImageXObjectRepeat].filter((x) => x != null));
     const pages = [];
     for (let i = 1; i <= pdf.numPages; i++) {
+      if (pdf.numPages > 10 && i % 5 === 1) onStep(`Lendo "${file.name}" (página ${i} de ${pdf.numPages})…`);
       const page = await pdf.getPage(i);
-      const tc = await page.getTextContent();
-      let text = '';
-      for (const it of tc.items) text += it.str + (it.hasEOL ? '\n' : ' ');
-      text = text.replace(/[ \t]+/g, ' ').trim();
-      if (text) pages.push(`[Página ${i}]\n${text}`);
+      const lines = pageText(await page.getTextContent());
+      const chars = lines.join('').replace(/\s/g, '').length;
+      let hasImage = false;
+      if (chars < PAGE_MIN_TEXT) {
+        const ops = await page.getOperatorList();
+        hasImage = ops.fnArray.some((fn) => imageOps.has(fn));
+      }
+      pages.push({ n: i, lines, hasImage });
+      page.cleanup();
     }
-    return pages.join('\n\n');
+    cleanPages(pages);
+    const text = pages.filter((p) => p.text).map((p) => `[Página ${p.n}]\n${p.text}`).join('\n\n');
+    const imagePages = pages.filter((p) => p.hasImage && p.text.replace(/\s/g, '').length < PAGE_MIN_TEXT).map((p) => p.n);
+    return { pdf, text, imagePages, numPages: pdf.numPages };
+  }
+
+  /** Transforma só as páginas pedidas em JPEG leve (em vez de mandar o PDF inteiro). */
+  async function renderPages(pdf, nums, onStep = () => {}) {
+    const out = [];
+    for (const [k, n] of nums.entries()) {
+      onStep(`Preparando a imagem da página ${n} (${k + 1} de ${nums.length})…`);
+      const page = await pdf.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const scale = Math.min(2, 1400 / Math.max(base.width, base.height));
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const data = canvas.toDataURL('image/jpeg', 0.72).split(',')[1];
+      out.push({ mime: 'image/jpeg', data, page: n });
+      canvas.width = canvas.height = 0;
+      page.cleanup();
+    }
+    return out;
   }
 
   async function extractPptx(file) {
@@ -227,6 +306,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     const parts = [];
     const media = [];
     const isGemini = settings.provider === 'gemini';
+    lastReport = [];
 
     for (const file of files) {
       const kind = kindOf(file);
@@ -235,11 +315,31 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
       if (kind === 'pdf') {
         onStep(`Lendo "${file.name}"…`);
-        const text = await extractPdf(file);
-        if (text.replace(/\s/g, '').length < 80) {
-          if (isGemini) media.push(await asMedia(file, 'application/pdf', settings, onStep));
-          else throw new Error(`"${file.name}" parece ser um PDF de imagens (escaneado). Use o Gemini, que lê imagens, ou cole o texto nas anotações.`);
-        } else parts.push(`### Slides/PDF: ${file.name}\n${text}`);
+        const { pdf, text, imagePages, numPages } = await extractPdf(file, onStep);
+        const report = { file: file.name, pages: numPages, textChars: text.length, imagePages: imagePages.slice(), sent: 'texto' };
+        if (text) parts.push(`### Slides/PDF: ${file.name}\n${text}`);
+        if (imagePages.length) {
+          // Páginas sem texto (escaneadas/figuras): manda só elas, como imagem leve
+          const tooMany = imagePages.length > MAX_IMAGE_PAGES;
+          if (isGemini && tooMany) {
+            // PDF quase todo escaneado: aí sim o arquivo inteiro é o jeito mais leve
+            media.push(await asMedia(file, 'application/pdf', settings, onStep));
+            report.sent = 'pdf inteiro';
+          } else {
+            const limit = isGemini ? MAX_IMAGE_PAGES : OPENAI_MAX_IMAGES;
+            if (!isGemini && imagePages.length > limit && !text) {
+              throw new Error(`"${file.name}" é quase todo escaneado (${imagePages.length} páginas de imagem). Use o Gemini, que lê PDFs escaneados inteiros, ou envie menos páginas.`);
+            }
+            const imgs = await renderPages(pdf, imagePages.slice(0, limit), onStep);
+            for (const img of imgs) { media.push(img); parts.push(`[Página ${img.page} de "${file.name}" enviada como imagem: leia o conteúdo dela.]`); }
+            report.sent = text ? 'texto + imagens' : 'imagens';
+            report.imageBytes = imgs.reduce((s, i) => s + i.data.length * 0.75, 0);
+          }
+        }
+        if (!text && !imagePages.length) throw new Error(`Não encontrei texto nem imagens em "${file.name}".`);
+        pdf.destroy();
+        lastReport.push(report);
+        console.info('[Pulso] PDF', report);
       } else if (kind === 'pptx') {
         onStep(`Lendo os slides de "${file.name}"…`);
         parts.push(`### Slides: ${file.name}\n${await extractPptx(file)}`);
@@ -334,14 +434,18 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     return out;
   }
 
-  async function callOpenAI({ system, text, json, settings, onText }, model) {
+  async function callOpenAI({ system, text, media = [], json, settings, onText }, model) {
+    const images = media.filter((m) => m.data && /^image\//.test(m.mime));
+    const content = images.length
+      ? [{ type: 'text', text }, ...images.map((m) => ({ type: 'image_url', image_url: { url: `data:${m.mime};base64,${m.data}`, detail: 'high' } }))]
+      : text;
     const res = await safeFetch(`${OPENAI}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
       body: JSON.stringify(Object.assign({
         model,
         stream: true,
-        messages: [{ role: 'system', content: system }, { role: 'user', content: text }]
+        messages: [{ role: 'system', content: system }, { role: 'user', content }]
       }, json ? { response_format: { type: 'json_object' } } : {}))
     });
     let out = '';
@@ -527,5 +631,8 @@ ${material.text || '(o conteúdo está no(s) arquivo(s) anexado(s))'}`;
     throw lastErr;
   }
 
-  return { DEFAULT_MODELS, kindOf, prepareMaterial, generateSummary, generateQuiz };
+  return {
+    DEFAULT_MODELS, kindOf, prepareMaterial, generateSummary, generateQuiz,
+    get lastReport() { return lastReport; }
+  };
 })();
