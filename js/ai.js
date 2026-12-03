@@ -42,7 +42,7 @@ REGRAS
 - Seja fiel ao material. Se algo essencial estiver faltando ou confuso, complete com conhecimento médico consolidado e marque com "(complemento)".
 - Nunca invente dados, doses ou valores de referência duvidosos.
 - Ignore ruídos de transcrição (piadas, avisos de sala, chamadas).
-- Tamanho: entre 700 e 1500 palavras.
+- Tamanho: entre 600 e 1200 palavras. Vá direto ao ponto: sem introdução nem conclusão genéricas.
 - Responda SOMENTE com o Markdown do resumo.`;
 
   const QUIZ_SYSTEM = `Você é um elaborador de provas de medicina e residência médica.
@@ -393,13 +393,24 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
   /* Os Gemini novos "pensam" antes de responder, o que deixa tudo bem mais lento.
      Para resumo e questões, pensar pouco basta. */
-  const noThinking = new Set();
+  // Cada modelo começa no nível mais rápido; se ele recusar, desce para o próximo
+  const THINK_STEPS = ['minimal', 'low', null];
+  const thinkStep = new Map();
   function thinkingFor(model) {
-    if (noThinking.has(model)) return null;
     const v = versionOf(model);
-    if (/2\.5/.test(model)) return /flash/i.test(model) ? { thinkingBudget: 0 } : { thinkingBudget: 128 };
-    if (v && v < 2.5) return null;          // 1.5 / 2.0 não pensam
-    return { thinkingLevel: 'low' };        // Gemini 3+ e apelidos "latest"
+    if (/2\.5/.test(model)) {
+      if (thinkStep.get(model) === null) return null;
+      return /flash/i.test(model) ? { thinkingBudget: 0 } : { thinkingBudget: 128 };
+    }
+    if (v && v < 2.5) return null;                       // 1.5 / 2.0 não pensam
+    const start = /pro/i.test(model) ? 'low' : 'minimal'; // o Pro não aceita "minimal"
+    const level = thinkStep.has(model) ? thinkStep.get(model) : start;
+    return level ? { thinkingLevel: level } : null;      // Gemini 3+ e apelidos "latest"
+  }
+  function thinkingRefused(model, cfg) {
+    if (cfg.thinkingBudget != null) { thinkStep.set(model, null); return; }
+    const i = THINK_STEPS.indexOf(cfg.thinkingLevel);
+    thinkStep.set(model, THINK_STEPS[Math.min(i + 1, THINK_STEPS.length - 1)]);
   }
 
   async function callGemini({ system, text, media = [], json, settings, onText }, model) {
@@ -417,6 +428,8 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     };
     const textOf = (j) => (j.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
     let out = '', reason = '';
+    const t0 = performance.now();
+    let tFirst = 0;
     try {
       const res = await safeFetch(`${GEMINI}/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
         method: 'POST',
@@ -425,13 +438,15 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
       });
       await readSSE(res, (j) => {
         const piece = textOf(j);
-        if (piece) { out += piece; if (onText) onText(out); }
+        if (piece) { if (!tFirst) tFirst = performance.now(); out += piece; if (onText) onText(out); }
         reason = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason || reason;
       });
+      const s = (t) => ((t - t0) / 1000).toFixed(1) + ' s';
+      console.info(`[Pulso] ${model} (${thinking ? JSON.stringify(thinking) : 'sem config de raciocínio'}): 1ª palavra em ${tFirst ? s(tFirst) : '—'}, total ${s(performance.now())}, ${out.length} caracteres`);
     } catch (e) {
       // Modelo que não aceita a configuração de "pensar": tenta de novo sem ela
       if (thinking && e.status === 400 && /think/i.test(e.raw || '')) {
-        noThinking.add(model);
+        thinkingRefused(model, thinking);
         return callGemini({ system, text, media, json, settings, onText }, model);
       }
       throw e;

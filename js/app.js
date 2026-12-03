@@ -216,6 +216,7 @@
       const p = progressFor(subj);
       ui.teoriaMode = subj && !(p && p.concluded) ? 'reading' : 'upload';
     }
+    if (ui.teoriaMode === 'writing' && ui.live) { el.innerHTML = writingHTML(ui.live.text); return; }
     if (ui.teoriaMode === 'reading' && subj) { el.innerHTML = readingHTML(subj); return; }
     ui.teoriaMode = 'upload';
     el.innerHTML = uploadHTML();
@@ -357,6 +358,51 @@
     </div>`;
   }
 
+  /* Resumo aparecendo enquanto a IA escreve */
+  const cleanLive = (t) => {
+    t = t.replace(/^```(?:markdown|md)?\s*/i, '').replace(/```\s*$/, '');
+    // negrito ainda aberto no meio da escrita: fecha provisoriamente para não aparecer "**"
+    if (((t.match(/\*\*/g) || []).length) % 2) t = /\*\*\s*$/.test(t) ? t.replace(/\*\*\s*$/, '') : t + '**';
+    return t;
+  };
+  const countWords = (t) => (t.match(/\S+/g) || []).length;
+  const liveToc = (t) => (t.match(/^##\s+.+$/gm) || []).map((h) => `<li><span>${esc(h.replace(/^##\s+/, '').replace(/[*_`]/g, ''))}</span></li>`).join('');
+
+  function writingHTML(text) {
+    const t = cleanLive(text);
+    return `
+    <div class="reading-grid">
+      <div class="reading-main">
+        <div class="reading-top">
+          <span class="tag live-tag" role="status"><span class="live-dot" aria-hidden="true"></span>A IA está escrevendo… <b id="liveWords">${countWords(t)}</b> palavras</span>
+        </div>
+        <article class="card summary md writing" id="summaryArticle">${window.renderMarkdown(t)}<span class="caret" aria-hidden="true"></span></article>
+        <div class="sticky-cta"><button class="btn primary block" disabled>Pode ir lendo: o teste libera quando o resumo terminar</button></div>
+      </div>
+      <aside class="reading-side" aria-label="Sumário">
+        <div class="card toc"><p class="eyebrow">Neste resumo</p><ol id="liveToc">${liveToc(t)}</ol></div>
+      </aside>
+    </div>`;
+  }
+
+  function showLive(text) {
+    ui.live.text = text;
+    if (ui.live.pending) return;
+    ui.live.pending = true;
+    // no máximo ~6 atualizações por segundo para não pesar no celular
+    setTimeout(() => {
+      if (!ui.live) return; // já terminou
+      ui.live.pending = false;
+      if (ui.teoriaMode !== 'writing') return;
+      const art = $('#summaryArticle');
+      if (!art || !art.classList.contains('writing')) { if (ui.tab === 'teoria') renderTeoria(); return; }
+      const t = cleanLive(ui.live.text);
+      art.innerHTML = window.renderMarkdown(t) + '<span class="caret" aria-hidden="true"></span>';
+      $('#liveWords').textContent = countWords(t).toLocaleString('pt-BR');
+      $('#liveToc').innerHTML = liveToc(t);
+    }, 160);
+  }
+
   function updateReadBar() {
     const bar = $('#readBar');
     const art = $('#summaryArticle');
@@ -412,10 +458,17 @@
     setBusy(true, 'Lendo seu material…');
     try {
       const material = await AI.prepareMaterial(ui.files, ui.notes, s, (m) => setBusy(true, m));
-      setBusy(true, 'Escrevendo o resumo do jeito humano…');
+      setBusy(true, 'Esperando a IA começar a escrever…');
+      ui.live = null;
       const md = await AI.generateSummary(material, s, ui.title, (txt) => {
-        const words = (txt.match(/\S+/g) || []).length;
-        setBusy(true, `Escrevendo o resumo… ${words.toLocaleString('pt-BR')} palavras`);
+        if (!ui.live) {
+          // Chegaram as primeiras palavras: sai a tela de espera e o resumo vai aparecendo
+          ui.live = { text: txt, pending: false };
+          ui.teoriaMode = 'writing';
+          setBusy(false);
+          if (ui.tab === 'teoria') renderTeoria(); else switchTab('teoria');
+          window.scrollTo(0, 0);
+        } else showLive(txt);
       });
       const h1 = md.match(/^#\s+(.+)$/m);
       const title = (ui.title.trim() || (h1 && h1[1].replace(/[*_`]/g, '').split(':')[0].trim()) || 'Matéria sem título').slice(0, 90);
@@ -427,11 +480,14 @@
       setTimeout(() => ensureQuiz(), 0);
     } catch (err) {
       console.error(err);
+      if (ui.teoriaMode === 'writing') ui.teoriaMode = 'upload'; // volta com os arquivos ainda selecionados
       toast(err.message || 'Algo deu errado ao gerar o resumo.', 'error');
     } finally {
+      const wasLive = !!ui.live;
+      ui.live = null;
       setBusy(false);
       render();
-      window.scrollTo(0, 0);
+      if (!wasLive) window.scrollTo(0, 0); // quem já está lendo continua no mesmo ponto
     }
   }
 
