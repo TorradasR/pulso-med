@@ -48,6 +48,15 @@ create table if not exists public.follows (
 );
 create index if not exists follows_following_idx on public.follows (following);
 
+-- Permissões das tabelas -----------------------------------
+-- Projetos novos do Supabase não liberam tabelas sozinhos.
+-- Só membros logados acessam; as regras abaixo (RLS) filtram cada linha.
+-- Visitantes sem login (anon) ficam sem acesso a nenhuma tabela.
+grant usage on schema public to anon, authenticated;
+grant select, insert, update on public.profiles   to authenticated;
+grant select, insert, delete on public.heart_days to authenticated;
+grant select, insert, delete on public.follows    to authenticated;
+
 -- Segurança por linha (RLS) --------------------------------
 alter table public.profiles   enable row level security;
 alter table public.heart_days enable row level security;
