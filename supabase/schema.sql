@@ -135,6 +135,92 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- =========================================================
+-- Sala geral: o grupo de conversa dos estudantes
+-- Só quem tem conta lê e escreve. Cada um apaga as próprias
+-- mensagens; denúncias ficam em message_reports (veja no painel).
+-- =========================================================
+create table if not exists public.messages (
+  id           bigint generated always as identity primary key,
+  user_id      uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  username     text not null default '',
+  display_name text not null default '',
+  body         text not null,
+  created_at   timestamptz not null default now(),
+  constraint message_body_len check (char_length(btrim(body)) between 1 and 1000)
+);
+create index if not exists messages_user_time_idx on public.messages (user_id, created_at desc);
+
+create table if not exists public.message_reports (
+  message_id bigint not null references public.messages (id) on delete cascade,
+  reporter   uuid not null default auth.uid() references public.profiles (id) on delete cascade,
+  reason     text not null default '',
+  created_at timestamptz not null default now(),
+  primary key (message_id, reporter),
+  constraint report_reason_len check (char_length(reason) <= 300)
+);
+
+grant select, insert, delete on public.messages to authenticated;
+grant insert on public.message_reports to authenticated;
+grant usage on sequence public.messages_id_seq to authenticated;
+
+alter table public.messages        enable row level security;
+alter table public.message_reports enable row level security;
+
+drop policy if exists "sala: membros leem" on public.messages;
+create policy "sala: membros leem" on public.messages
+  for select to authenticated using (true);
+
+drop policy if exists "sala: enviar como si mesmo" on public.messages;
+create policy "sala: enviar como si mesmo" on public.messages
+  for insert to authenticated with check (user_id = auth.uid());
+
+drop policy if exists "sala: apagar as próprias" on public.messages;
+create policy "sala: apagar as próprias" on public.messages
+  for delete to authenticated using (user_id = auth.uid());
+
+drop policy if exists "denúncia: registrar" on public.message_reports;
+create policy "denúncia: registrar" on public.message_reports
+  for insert to authenticated with check (reporter = auth.uid());
+
+-- Antes de gravar: autor = quem está logado, nome tirado do perfil,
+-- e no máximo 1 mensagem a cada 2 segundos por pessoa (anti-spam)
+create or replace function public.prepare_message()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  p record;
+begin
+  new.user_id := auth.uid();
+  new.created_at := now();
+  new.body := btrim(new.body);
+  select username, display_name into p from public.profiles where id = new.user_id;
+  if not found then
+    raise exception 'Perfil não encontrado. Entre de novo na sua conta.';
+  end if;
+  new.username := p.username;
+  new.display_name := p.display_name;
+  if exists (select 1 from public.messages m
+             where m.user_id = new.user_id and m.created_at > now() - interval '2 seconds') then
+    raise exception 'Calma! Espere um instante antes de mandar outra mensagem.';
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists before_message_insert on public.messages;
+create trigger before_message_insert
+  before insert on public.messages
+  for each row execute function public.prepare_message();
+
+-- Mensagens novas chegam na hora para quem está com a sala aberta
+do $$
+begin
+  alter publication supabase_realtime add table public.messages;
+exception
+  when duplicate_object then null;
+  when undefined_object then null;
+end $$;
+
 -- Checa se um @usuário está livre (inclusive perfis privados) --
 create or replace function public.username_available(name text)
 returns boolean language sql stable security definer set search_path = public as $$

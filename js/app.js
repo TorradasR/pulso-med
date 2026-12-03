@@ -58,7 +58,7 @@
   /* ---------------- Estado (LocalStorage) ---------------- */
   const defaults = () => ({
     version: 1,
-    settings: { provider: 'demo', apiKey: '', model: '' },
+    settings: { provider: 'demo', apiKey: '', model: '', theme: 'auto' },
     subjects: [],          // { id, title, summary, demo, demoNotice, sources, createdAt, readAt, quiz, attempts[] }
     currentSubjectId: null,
     quizProgress: null,    // { subjectId, questions[], index, answers[], finished, finishedAt, score, message, concluded }
@@ -99,6 +99,11 @@
       friends: null, followers: 0, friendsLoading: false, friendsError: '',
       sort: 'month', results: null, searching: false,
       authMode: 'login', recovery: false, notice: '', pendingFollow: null
+    },
+    // Sala geral (grupo dos estudantes) dentro da aba Amigos
+    chat: {
+      view: sessionStorage.getItem('pulso.amigosView') || 'grupo',   // 'grupo' | 'amigos'
+      msgs: null, loading: false, error: '', sending: false, draft: '', hasMore: true, older: false, unread: 0
     }
   };
 
@@ -352,6 +357,7 @@
   }
 
   function render() {
+    applyTheme();
     $('#materiasList').innerHTML = materias().map((m) => `<option value="${esc(m)}"></option>`).join('');
     renderHeader();
     if (ui.tab === 'teoria') renderTeoria();
@@ -1424,6 +1430,7 @@
     form.querySelectorAll('input[name="provider"]').forEach((r) => { r.checked = r.value === s.provider; });
     $('#apiKey').value = s.apiKey || '';
     $('#apiKey').type = 'password';
+    form.querySelectorAll('input[name="theme"]').forEach((r) => { r.checked = r.value === (s.theme || 'auto'); });
     syncKeyFields();
     $('#settingsDialog').showModal();
   }
@@ -1434,11 +1441,29 @@
     const key = $('#apiKey').value.trim();
     if (prov !== 'demo' && !key) { toast('Cole a chave de API para usar esse provedor.', 'error'); return; }
     // O modelo é sempre automático (model vazio = padrão + troca automática)
-    state.settings = { provider: prov, apiKey: prov === 'demo' ? state.settings.apiKey : key, model: '' };
+    state.settings = { provider: prov, apiKey: prov === 'demo' ? state.settings.apiKey : key, model: '', theme: state.settings.theme || 'auto' };
     save();
     $('#settingsDialog').close();
     toast(prov === 'demo' ? 'Modo Demonstração ativado.' : `Pronto! Usando ${prov === 'gemini' ? 'Google Gemini' : 'OpenAI'}.`);
     render();
+  }
+
+  /* Tema: 'auto' segue o sistema; 'light'/'dark' fixam a escolha do estudante */
+  const darkMQ = matchMedia('(prefers-color-scheme: dark)');
+  function applyTheme() {
+    const pref = state.settings.theme || 'auto';
+    const t = pref === 'light' || pref === 'dark' ? pref : (darkMQ.matches ? 'dark' : 'light');
+    document.documentElement.dataset.theme = t;
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = t === 'dark' ? '#11141b' : '#D6336C';
+  }
+  darkMQ.addEventListener && darkMQ.addEventListener('change', () => { if ((state.settings.theme || 'auto') === 'auto') applyTheme(); });
+
+  function setTheme(value) {
+    state.settings.theme = ['light', 'dark'].includes(value) ? value : 'auto';
+    save();
+    applyTheme();
+    toast(value === 'dark' ? 'Modo escuro ativado 🌙' : value === 'light' ? 'Modo claro ativado ☀️' : 'Tema automático: segue o seu aparelho 🌗');
   }
 
   function exportData() {
@@ -1531,6 +1556,7 @@
     if (!user) {
       Object.assign(c, { user: null, profile: null, friends: null, followers: 0, results: null, status: 'ready' });
       handledUser = null;
+      resetChat();
     } else {
       c.user = user;
       if (handledUser !== user.id) {
@@ -1757,12 +1783,20 @@
     const el = $('#tab-amigos');
     const c = ui.cloud;
     const mine = statsFromDays(Object.keys(state.hearts));
+    const grupo = ui.chat.view === 'grupo';
     const hero = `
       <section class="hero">
         <p class="eyebrow">Comunidade</p>
-        <h1>Estudar junto dá mais vontade</h1>
-        <p class="lede">Crie sua conta, siga os colegas da turma e acompanhe quem está mantendo a ofensiva de corações.</p>
-      </section>`;
+        <h1>${grupo ? 'Converse com a turma' : 'Estudar junto dá mais vontade'}</h1>
+        <p class="lede">${grupo
+          ? 'Tire dúvidas, combine estudos e troque ideias sobre as matérias com os outros estudantes.'
+          : 'Crie sua conta, siga os colegas da turma e acompanhe quem está mantendo a ofensiva de corações.'}</p>
+      </section>
+      <div class="seg amigos-seg" role="tablist" aria-label="Comunidade">
+        <button role="tab" aria-selected="${grupo}" class="${grupo ? 'on' : ''}" data-action="amigosView" data-view="grupo">💬 Grupo da turma${ui.chat.unread && !grupo ? ` <span class="seg-badge">${ui.chat.unread > 9 ? '9+' : ui.chat.unread}</span>` : ''}</button>
+        <button role="tab" aria-selected="${!grupo}" class="${!grupo ? 'on' : ''}" data-action="amigosView" data-view="amigos">👥 Amigos e ranking</button>
+      </div>`;
+    if (grupo) { el.innerHTML = hero + chatShellHTML(); paintChat(true); return; }
     const myStatsCard = (extra) => `
       <div class="card me-card">
         <div class="me-top">
@@ -1877,6 +1911,189 @@
           ${ranking}
         </div>
       </div>`;
+  }
+
+  /* ---------------- Sala geral (grupo dos estudantes) ---------------- */
+  function chatShellHTML() {
+    const c = ui.cloud;
+    if (!Cloud.configured()) {
+      return `<div class="card info-card"><h2>Contas ainda não ativadas</h2>
+        <p class="muted">O grupo da turma usa o servidor de contas (Supabase). Quando ele estiver ligado, a conversa aparece aqui.</p></div>`;
+    }
+    if (c.status === 'loading') return '<p class="muted">Conectando…</p>';
+    if (c.status === 'error') return emptyHTML('📡', 'Sem conexão com as contas', esc(c.error), '<button class="btn primary" data-action="retryCloud">Tentar de novo</button>');
+    if (!c.user) {
+      return `<div class="card info-card cta-card">
+        <div class="emoji">💬</div>
+        <h2>Entre para conversar com a turma</h2>
+        <p class="muted">O grupo é só para estudantes com conta no Pulso. Seu nome e @usuário aparecem nas mensagens que você enviar.</p>
+        <div class="row">
+          <button class="btn primary" data-action="openAccount" data-mode="signup">Criar conta grátis</button>
+          <button class="btn ghost" data-action="openAccount" data-mode="login">Já tenho conta</button>
+        </div></div>`;
+    }
+    return `<div class="card chat-card">
+      <div class="chat-head">
+        <div><h2>Sala geral</h2><p class="muted">Todos os estudantes do Pulso</p></div>
+        <span class="live-pill" title="Mensagens chegam na hora">● ao vivo</span>
+      </div>
+      <p class="chat-rules">🤝 Respeito sempre · 🔒 Nunca poste nomes, fotos ou dados de pacientes</p>
+      <div class="chat-list" id="chatList" aria-live="polite"></div>
+      <form id="chatForm" class="chat-form">
+        <textarea id="chatInput" name="body" rows="1" maxlength="1000" placeholder="Mensagem para a turma…" aria-label="Escreva uma mensagem para a turma"></textarea>
+        <button class="btn primary chat-send" type="submit" aria-label="Enviar mensagem" ${ui.chat.sending ? 'disabled' : ''}>➤</button>
+      </form>
+    </div>`;
+  }
+
+  const chatDay = (iso) => {
+    const d = new Date(iso), k = dayKey(d);
+    if (k === dayKey()) return 'Hoje';
+    const y = new Date(); y.setDate(y.getDate() - 1);
+    if (k === dayKey(y)) return 'Ontem';
+    return d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+  };
+  const chatTime = (iso) => new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
+  /** Desenha só a lista de mensagens (o texto que a pessoa está digitando não se perde). */
+  function paintChat(fullRender) {
+    const list = $('#chatList');
+    const input = $('#chatInput');
+    if (fullRender && input) { input.value = ui.chat.draft; autoGrow(input); }
+    if (!list) return;
+    const ch = ui.chat;
+    ch.unread = 0; updateChatBadge();
+    if (ch.msgs === null) { if (!ch.loading) loadChat(); list.innerHTML = '<p class="muted chat-empty">Carregando conversa…</p>'; return; }
+    if (ch.error && !ch.msgs.length) {
+      list.innerHTML = `<p class="form-error chat-empty">${esc(ch.error)}</p><button class="btn ghost sm" data-action="reloadChat">Tentar de novo</button>`;
+      return;
+    }
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const me = ui.cloud.user && ui.cloud.user.id;
+    let html = ch.hasMore && ch.msgs.length >= 50
+      ? `<button class="link chat-older" data-action="olderChat">${ch.older ? 'Carregando…' : '↑ Mensagens anteriores'}</button>` : '';
+    if (!ch.msgs.length) html += '<div class="chat-empty"><div class="emoji">👋</div><p>Ninguém falou ainda. Que tal começar a conversa?</p></div>';
+    let lastDay = '', last = null;
+    for (const m of ch.msgs) {
+      const day = chatDay(m.created_at);
+      if (day !== lastDay) { html += `<div class="chat-day"><span>${esc(day)}</span></div>`; lastDay = day; last = null; }
+      const mine = m.user_id === me;
+      const grouped = last && last.user_id === m.user_id && (new Date(m.created_at) - new Date(last.created_at)) < 5 * 60000;
+      html += `<div class="msg ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''}" data-id="${m.id}">
+        ${mine || grouped ? '<span class="msg-av"></span>' : `<span class="msg-av">${avatarHTML(m)}</span>`}
+        <div class="msg-bubble">
+          ${mine || grouped ? '' : `<span class="msg-who">${esc(m.display_name || m.username)} <small>@${esc(m.username)}</small></span>`}
+          <p class="msg-text">${esc(m.body).replace(/\n/g, '<br>')}</p>
+          <span class="msg-meta">${chatTime(m.created_at)}
+            ${mine
+              ? `<button class="msg-act" data-action="deleteMsg" data-id="${m.id}" aria-label="Apagar mensagem">Apagar</button>`
+              : `<button class="msg-act" data-action="reportMsg" data-id="${m.id}" aria-label="Denunciar mensagem">Denunciar</button>`}
+          </span>
+        </div>
+      </div>`;
+      last = m;
+    }
+    const prevH = list.scrollHeight, prevTop = list.scrollTop;
+    list.innerHTML = html;
+    if (fullRender || nearBottom || ch.stick) { list.scrollTop = list.scrollHeight; ch.stick = false; }
+    else if (ch.keepPos) { list.scrollTop = prevTop + (list.scrollHeight - prevH); ch.keepPos = false; }
+  }
+
+  function updateChatBadge() {
+    const btn = document.querySelector('.tab-btn[data-tab="amigos"]');
+    if (!btn) return;
+    let b = btn.querySelector('.tab-badge');
+    if (!b) { b = document.createElement('span'); b.className = 'tab-badge'; b.setAttribute('aria-label', 'mensagens novas'); btn.appendChild(b); }
+    const n = ui.chat.unread;
+    b.hidden = !n; b.textContent = n > 9 ? '9+' : String(n);
+  }
+
+  const chatVisible = () => ui.tab === 'amigos' && ui.chat.view === 'grupo' && !document.hidden;
+
+  async function loadChat() {
+    const ch = ui.chat;
+    if (ch.loading || !ui.cloud.user) return;
+    ch.loading = true; ch.error = '';
+    try {
+      ch.msgs = await Cloud.messages();
+      ch.hasMore = ch.msgs.length >= 50;
+      Cloud.joinRoom({
+        onInsert: (m) => {
+          if (!ch.msgs || ch.msgs.some((x) => x.id === m.id)) return;
+          ch.msgs.push(m);
+          if (chatVisible()) paintChat();
+          else if (m.user_id !== (ui.cloud.user && ui.cloud.user.id)) { ch.unread++; updateChatBadge(); }
+        },
+        onDelete: (id) => {
+          if (!ch.msgs) return;
+          const before = ch.msgs.length;
+          ch.msgs = ch.msgs.filter((x) => x.id !== id);
+          if (ch.msgs.length !== before && chatVisible()) paintChat();
+        }
+      });
+    } catch (e) {
+      ch.error = e.message; ch.msgs = ch.msgs || [];
+    } finally {
+      ch.loading = false;
+      if (chatVisible()) paintChat(true);
+    }
+  }
+
+  async function olderChat() {
+    const ch = ui.chat;
+    if (ch.older || !ch.msgs || !ch.msgs.length) return;
+    ch.older = true; paintChat();
+    try {
+      const prev = await Cloud.messages({ before: ch.msgs[0].id });
+      ch.hasMore = prev.length >= 50;
+      ch.msgs = prev.concat(ch.msgs);
+      ch.keepPos = true;
+    } catch (e) { toast(e.message, 'error'); }
+    finally { ch.older = false; paintChat(); }
+  }
+
+  async function sendChat(form) {
+    const ch = ui.chat;
+    const input = form.querySelector('textarea');
+    const text = input.value.trim();
+    if (!text || ch.sending) return;
+    ch.sending = true; form.querySelector('button').disabled = true;
+    try {
+      const m = await Cloud.sendMessage(text);
+      input.value = ''; ch.draft = ''; autoGrow(input);
+      if (ch.msgs && !ch.msgs.some((x) => x.id === m.id)) ch.msgs.push(m);
+      ch.stick = true; paintChat();
+    } catch (e) {
+      toast(e.message, 'error');
+    } finally {
+      ch.sending = false;
+      const b = $('#chatForm button'); if (b) b.disabled = false;
+      const i = $('#chatInput'); if (i && matchMedia('(hover: hover)').matches) i.focus();
+    }
+  }
+
+  async function deleteMsg(id) {
+    if (!confirm('Apagar esta mensagem para todo mundo?')) return;
+    try {
+      await Cloud.deleteMessage(id);
+      ui.chat.msgs = (ui.chat.msgs || []).filter((x) => String(x.id) !== String(id));
+      paintChat();
+    } catch (e) { toast(e.message, 'error'); }
+  }
+
+  async function reportMsg(id) {
+    const reason = prompt('Por que você está denunciando esta mensagem? (opcional)\n\nEx.: ofensa, spam, dados de paciente.');
+    if (reason === null) return;
+    try { await Cloud.reportMessage(Number(id), reason); toast('Denúncia enviada. Obrigado por cuidar da turma 💗'); }
+    catch (e) { toast(e.message, 'error'); }
+  }
+
+  function autoGrow(t) { if (!t) return; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; t.style.overflowY = t.scrollHeight > 140 ? 'auto' : 'hidden'; }
+
+  function resetChat() {
+    Cloud.leaveRoom && Cloud.configured() && Cloud.leaveRoom();
+    Object.assign(ui.chat, { msgs: null, loading: false, error: '', sending: false, hasMore: true, older: false, unread: 0 });
+    updateChatBadge();
   }
 
   async function doSearch(form) {
@@ -2051,6 +2268,11 @@
     },
     tabFromDialog: (el) => { el.closest('dialog').close(); switchTab(el.dataset.tab); },
     sortRanking: (el) => { ui.cloud.sort = el.dataset.sort; renderAmigos(); },
+    amigosView: (el) => { ui.chat.view = el.dataset.view; sessionStorage.setItem('pulso.amigosView', ui.chat.view); renderAmigos(); },
+    reloadChat: () => { ui.chat.msgs = null; ui.chat.error = ''; paintChat(); },
+    olderChat,
+    deleteMsg: (el) => deleteMsg(el.dataset.id),
+    reportMsg: (el) => reportMsg(el.dataset.id),
     reloadFriends: () => loadFriends(true),
     follow: (el) => followUser(el.dataset.id),
     unfollow: (el) => unfollowUser(el.dataset.id)
@@ -2061,6 +2283,7 @@
     if (f.id === 'authForm') { e.preventDefault(); submitAuth(f); }
     else if (f.id === 'pwForm') { e.preventDefault(); submitNewPassword(f); }
     else if (f.id === 'searchForm') { e.preventDefault(); doSearch(f); }
+    else if (f.id === 'chatForm') { e.preventDefault(); sendChat(f); }
     else if (f.id === 'eventForm') { e.preventDefault(); saveEvent(); }
   });
 
@@ -2072,7 +2295,9 @@
   });
 
   document.addEventListener('input', (e) => {
-    if (e.target.id === 'notes') { ui.notes = e.target.value; updateGenBtn(); }
+    if (e.target.name === 'theme' && e.target.closest('#settingsForm')) { setTheme(e.target.value); return; }
+    if (e.target.id === 'chatInput') { ui.chat.draft = e.target.value; autoGrow(e.target); }
+    else if (e.target.id === 'notes') { ui.notes = e.target.value; updateGenBtn(); }
     else if (e.target.id === 'titleInput') ui.title = e.target.value;
     else if (e.target.id === 'materiaInput') ui.materia = e.target.value;
   });
@@ -2111,6 +2336,14 @@
   });
 
   // Atalhos de teclado no teste (A–D / 1–4, Enter)
+  // Grupo: no computador, Enter envia e Shift+Enter quebra a linha
+  document.addEventListener('keydown', (e) => {
+    if (e.target.id !== 'chatInput' || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (!matchMedia('(hover: hover)').matches) return;
+    e.preventDefault();
+    const f = $('#chatForm'); if (f) f.requestSubmit();
+  });
+
   document.addEventListener('keydown', (e) => {
     if (ui.tab !== 'teste' || document.body.classList.contains('locked') || document.querySelector('dialog[open]') || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
     const p = progressFor(currentSubject());

@@ -11,6 +11,15 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="css/styles.css" />
+  <script>
+    // Aplica o tema antes de desenhar a página (evita piscar claro→escuro)
+    (function () {
+      var t = 'auto';
+      try { t = (JSON.parse(localStorage.getItem('pulso.v1')) || {}).settings.theme || 'auto'; } catch (e) {}
+      if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
 </head>
 <body>
   <a class="skip" href="#main">Pular para o conteúdo</a>
@@ -84,6 +93,16 @@
         <h2 id="settingsTitle">Configurações</h2>
         <button class="icon-btn" value="cancel" aria-label="Fechar">✕</button>
       </div>
+
+      <fieldset class="theme-field">
+        <legend>Aparência</legend>
+        <div class="theme-pick" role="radiogroup" aria-label="Tema da página">
+          <label><input type="radio" name="theme" value="auto" /><span aria-hidden="true">🌗</span>Automático</label>
+          <label><input type="radio" name="theme" value="light" /><span aria-hidden="true">☀️</span>Claro</label>
+          <label><input type="radio" name="theme" value="dark" /><span aria-hidden="true">🌙</span>Escuro</label>
+        </div>
+        <p class="note">Automático segue o modo claro/escuro do seu celular ou computador.</p>
+      </fieldset>
 
       <fieldset class="providers ai-only">
         <legend>Motor de IA</legend>

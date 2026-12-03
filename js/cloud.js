@@ -193,9 +193,47 @@ window.Cloud = (function () {
     return check(await sb.from('profiles').select('id,username,display_name').eq('username', u).maybeSingle());
   }
 
+  /* ---------------- Sala geral (grupo dos estudantes) ---------------- */
+  const MSG_COLS = 'id,user_id,username,display_name,body,created_at';
+
+  /** Últimas mensagens (da mais antiga para a mais nova). before = id para carregar as anteriores. */
+  async function messages({ before, limit = 50 } = {}) {
+    let q = sb.from('messages').select(MSG_COLS).order('id', { ascending: false }).limit(limit);
+    if (before) q = q.lt('id', before);
+    return check(await q).reverse();
+  }
+
+  async function sendMessage(body) {
+    const text = String(body || '').trim();
+    if (!text) throw new Error('Escreva alguma coisa antes de enviar.');
+    if (text.length > 1000) throw new Error('A mensagem pode ter no máximo 1000 caracteres.');
+    return check(await sb.from('messages').insert({ body: text }).select(MSG_COLS).single());
+  }
+
+  async function deleteMessage(id) {
+    check(await sb.from('messages').delete().eq('id', id).eq('user_id', uid()));
+  }
+
+  async function reportMessage(id, reason) {
+    const { error } = await sb.from('message_reports').insert({ message_id: id, reason: String(reason || '').slice(0, 300) });
+    if (error && error.code !== '23505') throw new Error(friendly(error)); // 23505 = já denunciou
+  }
+
+  let room = null;
+  /** Recebe mensagens novas e apagadas em tempo real. */
+  function joinRoom({ onInsert, onDelete }) {
+    if (room || !sb) return;
+    room = sb.channel('sala-geral')
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => onInsert && onInsert(p.new))
+      .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => onDelete && p.old && onDelete(p.old.id))
+      .subscribe();
+  }
+  function leaveRoom() { if (room && sb) { sb.removeChannel(room); } room = null; }
+
   return Object.assign(api, {
     configured, requireLogin, requireInvite, init, signUp, signIn, signOut, resetPassword, updatePassword,
     ensureProfile, updateProfile, pushDays, daysFor, myDays,
-    following, followersCount, follow, unfollow, search, profileByUsername
+    following, followersCount, follow, unfollow, search, profileByUsername,
+    messages, sendMessage, deleteMessage, reportMessage, joinRoom, leaveRoom
   });
 })();
