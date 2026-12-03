@@ -1,0 +1,358 @@
+/* =========================================================
+   Camada de IA: extração de material + chamadas Gemini/OpenAI
+   ========================================================= */
+window.AI = (function () {
+  'use strict';
+
+  const DEFAULT_MODELS = { gemini: 'gemini-2.5-flash', openai: 'gpt-4.1-mini' };
+  const LIBS = {
+    pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
+    pdfWorker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
+    jszip: 'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js'
+  };
+  const GEMINI = 'https://generativelanguage.googleapis.com';
+  const OPENAI = 'https://api.openai.com/v1';
+  const MAX_CHARS = 120000;               // limite de texto enviado à IA
+  const INLINE_LIMIT = 15 * 1024 * 1024;  // acima disso, Gemini recebe via Files API
+  const WHISPER_LIMIT = 25 * 1024 * 1024;
+
+  /* ---------------- Prompts ---------------- */
+
+  const SUMMARY_SYSTEM = `Você é um professor de medicina carismático, do tipo que todo aluno quer ter: explica com clareza, usa analogias do dia a dia e torna o conteúdo leve sem perder o rigor técnico.
+
+Sua tarefa: transformar o material de aula enviado (slides, transcrição de áudio e/ou anotações) em um RESUMO DE ESTUDO em português do Brasil, formatado em Markdown.
+
+ESTILO
+- Humanizado, didático e descontraído; fale com o estudante ("pensa assim…", "repara que…").
+- Use analogias concretas do cotidiano para cada conceito difícil.
+- **Negrito** nos conceitos-chave, termos técnicos e números importantes.
+- Bullet points curtos; parágrafos de no máximo 3 frases.
+- Nada de linguagem engessada de livro-texto.
+
+ESTRUTURA OBRIGATÓRIA (nesta ordem)
+1. "# <Título da matéria>" na primeira linha.
+2. Uma citação (linha começando com ">") com "🎯 **Em uma frase:** …" resumindo a ideia central.
+3. Seções "## 1. …", "## 2. …" cobrindo os tópicos do material, cada uma com analogia + bullets. Use "###" para subtópicos.
+4. "## 🧠 Dicas de memorização" com mnemônicos criativos.
+5. "## ⚠️ Pegadinhas de prova" com as confusões mais cobradas.
+6. "## ✅ Checklist do que você precisa saber" em itens "- [ ] …".
+
+REGRAS
+- Seja fiel ao material. Se algo essencial estiver faltando ou confuso, complete com conhecimento médico consolidado e marque com "(complemento)".
+- Nunca invente dados, doses ou valores de referência duvidosos.
+- Ignore ruídos de transcrição (piadas, avisos de sala, chamadas).
+- Tamanho: entre 700 e 1500 palavras.
+- Responda SOMENTE com o Markdown do resumo.`;
+
+  const QUIZ_SYSTEM = `Você é um elaborador de provas de medicina e residência médica.
+
+Com base EXCLUSIVAMENTE no resumo fornecido, crie um simulado de exatamente 10 questões de múltipla escolha.
+
+REGRAS
+- Cada questão tem exatamente 4 alternativas e apenas uma correta.
+- Estilo de prova de medicina/residência (use mini-casos clínicos quando fizer sentido), mas no nível de dificuldade do resumo.
+- Cubra tópicos variados do resumo; não repita o mesmo conceito.
+- Distratores plausíveis — erros que um estudante realmente cometeria.
+- Distribua as respostas corretas entre as posições 0, 1, 2 e 3.
+- As alternativas NÃO devem começar com letras ("A)", "B." etc.).
+- "explicacao": 1 a 3 frases, em tom amigável, dizendo POR QUE a correta está certa. Não cite letras.
+
+FORMATO: responda apenas com JSON válido, sem texto extra:
+{"questoes":[{"enunciado":"…","alternativas":["…","…","…","…"],"correta":0,"explicacao":"…"}]}
+"correta" é o índice (0 a 3) da alternativa correta.`;
+
+  /* ---------------- Utilitários ---------------- */
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const loaded = {};
+  function loadScript(src) {
+    if (!loaded[src]) {
+      loaded[src] = new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src; s.async = true;
+        s.onload = resolve;
+        s.onerror = () => { delete loaded[src]; reject(new Error('Não consegui carregar uma biblioteca necessária. Verifique sua conexão com a internet.')); };
+        document.head.appendChild(s);
+      });
+    }
+    return loaded[src];
+  }
+
+  function kindOf(file) {
+    const n = file.name.toLowerCase();
+    if (n.endsWith('.pdf') || file.type === 'application/pdf') return 'pdf';
+    if (n.endsWith('.pptx')) return 'pptx';
+    if (n.endsWith('.ppt')) return 'ppt';
+    if (/\.(mp3|wav|m4a|aac|ogg|oga|flac|webm)$/.test(n) || (file.type || '').startsWith('audio/')) return 'audio';
+    return 'other';
+  }
+
+  function audioMime(file) {
+    const n = file.name.toLowerCase();
+    if (n.endsWith('.mp3')) return 'audio/mp3';
+    if (n.endsWith('.wav')) return 'audio/wav';
+    if (n.endsWith('.m4a') || n.endsWith('.aac')) return 'audio/aac';
+    if (n.endsWith('.ogg') || n.endsWith('.oga')) return 'audio/ogg';
+    if (n.endsWith('.flac')) return 'audio/flac';
+    return file.type || 'audio/mpeg';
+  }
+
+  function toBase64(file) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(',')[1]);
+      r.onerror = () => reject(new Error(`Não consegui ler o arquivo "${file.name}".`));
+      r.readAsDataURL(file);
+    });
+  }
+
+  function friendlyError(status, msg) {
+    const m = String(msg || '');
+    if (/api key not valid|invalid api key|incorrect api key|API_KEY_INVALID/i.test(m) || status === 401) return 'Chave de API inválida. Confira nas Configurações (⚙️).';
+    if (status === 403) return 'O provedor recusou a chave (sem permissão para esse modelo ou recurso).';
+    if (status === 404) return 'Modelo não encontrado. Confira o nome do modelo nas Configurações.';
+    if (status === 429) return 'Limite de uso da API atingido. Espere um pouco ou confira o saldo/cota da sua conta.';
+    if (status === 413) return 'Arquivo grande demais para o provedor.';
+    if (status >= 500) return 'O provedor de IA está instável agora. Tente de novo em instantes.';
+    return `Erro da IA (${status}): ${m.slice(0, 220)}`;
+  }
+
+  async function readJson(res) {
+    const txt = await res.text();
+    let json = null;
+    try { json = JSON.parse(txt); } catch (_) { /* texto puro */ }
+    if (!res.ok) throw new Error(friendlyError(res.status, (json && json.error && (json.error.message || json.error)) || txt));
+    return json;
+  }
+
+  async function safeFetch(url, opts) {
+    try { return await fetch(url, opts); }
+    catch (_) { throw new Error('Falha de conexão com o provedor de IA. Verifique sua internet (ou bloqueadores de anúncio).'); }
+  }
+
+  /* ---------------- Extração de conteúdo ---------------- */
+
+  async function extractPdf(file) {
+    await loadScript(LIBS.pdfjs);
+    const lib = window.pdfjsLib;
+    lib.GlobalWorkerOptions.workerSrc = LIBS.pdfWorker;
+    const pdf = await lib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pages = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const tc = await page.getTextContent();
+      let text = '';
+      for (const it of tc.items) text += it.str + (it.hasEOL ? '\n' : ' ');
+      text = text.replace(/[ \t]+/g, ' ').trim();
+      if (text) pages.push(`[Página ${i}]\n${text}`);
+    }
+    return pages.join('\n\n');
+  }
+
+  async function extractPptx(file) {
+    await loadScript(LIBS.jszip);
+    const zip = await window.JSZip.loadAsync(file);
+    const num = (n) => parseInt(n.match(/(\d+)\.xml$/)[1], 10);
+    const slideNames = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort((a, b) => num(a) - num(b));
+    const parser = new DOMParser();
+    const textOf = (xml) => {
+      const doc = parser.parseFromString(xml, 'application/xml');
+      return Array.from(doc.getElementsByTagName('a:p'))
+        .map((p) => Array.from(p.getElementsByTagName('a:t')).map((t) => t.textContent).join(''))
+        .filter((t) => t.trim()).join('\n');
+    };
+    const out = [];
+    for (const name of slideNames) {
+      const n = num(name);
+      let block = `[Slide ${n}]\n${textOf(await zip.file(name).async('string'))}`;
+      const notes = zip.file(`ppt/notesSlides/notesSlide${n}.xml`);
+      if (notes) {
+        const nt = textOf(await notes.async('string')).replace(/^\d+$/m, '').trim();
+        if (nt) block += `\nNotas do apresentador: ${nt}`;
+      }
+      out.push(block);
+    }
+    return out.join('\n\n');
+  }
+
+  async function geminiUpload(file, mime, key, onStep) {
+    onStep(`Enviando "${file.name}" para o Gemini…`);
+    const boundary = 'pulso' + Math.random().toString(16).slice(2);
+    const meta = JSON.stringify({ file: { display_name: file.name } });
+    const body = new Blob([
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`,
+      `--${boundary}\r\nContent-Type: ${mime}\r\n\r\n`, file, `\r\n--${boundary}--\r\n`
+    ]);
+    const res = await safeFetch(`${GEMINI}/upload/v1beta/files?uploadType=multipart`, {
+      method: 'POST',
+      headers: { 'x-goog-api-key': key, 'X-Goog-Upload-Protocol': 'multipart', 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body
+    });
+    let f = (await readJson(res)).file;
+    for (let i = 0; i < 100 && f.state === 'PROCESSING'; i++) {
+      onStep('O Gemini está ouvindo a aula…');
+      await sleep(3000);
+      f = await readJson(await safeFetch(`${GEMINI}/v1beta/${f.name}`, { headers: { 'x-goog-api-key': key } }));
+    }
+    if (f.state === 'FAILED') throw new Error(`O Gemini não conseguiu processar "${file.name}".`);
+    return { mime: f.mimeType || mime, uri: f.uri };
+  }
+
+  async function asMedia(file, mime, settings, onStep) {
+    if (file.size <= INLINE_LIMIT) return { mime, data: await toBase64(file) };
+    return geminiUpload(file, mime, settings.apiKey, onStep);
+  }
+
+  async function transcribeOpenAI(file, settings) {
+    if (file.size > WHISPER_LIMIT) throw new Error(`"${file.name}" passa de 25 MB, o limite da transcrição da OpenAI. Comprima o áudio (ex.: MP3 64 kbps) ou use o Gemini.`);
+    const fd = new FormData();
+    fd.append('file', file, file.name);
+    fd.append('model', 'whisper-1');
+    fd.append('language', 'pt');
+    const res = await safeFetch(`${OPENAI}/audio/transcriptions`, { method: 'POST', headers: { Authorization: `Bearer ${settings.apiKey}` }, body: fd });
+    return (await readJson(res)).text || '';
+  }
+
+  /** Converte arquivos + anotações em { text, media[] } prontos para a IA */
+  async function prepareMaterial(files, notes, settings, onStep = () => {}) {
+    const parts = [];
+    const media = [];
+    const isGemini = settings.provider === 'gemini';
+
+    for (const file of files) {
+      const kind = kindOf(file);
+      if (kind === 'ppt') throw new Error(`"${file.name}" está no formato .ppt antigo. Salve como .pptx ou PDF e envie de novo.`);
+      if (kind === 'other') throw new Error(`Formato não suportado: "${file.name}".`);
+
+      if (kind === 'pdf') {
+        onStep(`Lendo "${file.name}"…`);
+        const text = await extractPdf(file);
+        if (text.replace(/\s/g, '').length < 80) {
+          if (isGemini) media.push(await asMedia(file, 'application/pdf', settings, onStep));
+          else throw new Error(`"${file.name}" parece ser um PDF de imagens (escaneado). Use o Gemini, que lê imagens, ou cole o texto nas anotações.`);
+        } else parts.push(`### Slides/PDF: ${file.name}\n${text}`);
+      } else if (kind === 'pptx') {
+        onStep(`Lendo os slides de "${file.name}"…`);
+        parts.push(`### Slides: ${file.name}\n${await extractPptx(file)}`);
+      } else if (kind === 'audio') {
+        if (isGemini) {
+          onStep(`Preparando o áudio "${file.name}"…`);
+          media.push(await asMedia(file, audioMime(file), settings, onStep));
+        } else {
+          onStep(`Transcrevendo o áudio da aula…`);
+          parts.push(`### Transcrição da aula (${file.name})\n${await transcribeOpenAI(file, settings)}`);
+        }
+      }
+    }
+    if (notes && notes.trim()) parts.push(`### Anotações do estudante\n${notes.trim()}`);
+
+    let text = parts.join('\n\n');
+    if (text.length > MAX_CHARS) text = text.slice(0, MAX_CHARS) + '\n\n[…conteúdo truncado por tamanho…]';
+    if (!text.trim() && !media.length) throw new Error('Não encontrei texto no material enviado.');
+    return { text, media };
+  }
+
+  /* ---------------- Chamadas aos provedores ---------------- */
+
+  async function callGemini({ system, text, media = [], json, settings }) {
+    const model = settings.model || DEFAULT_MODELS.gemini;
+    const parts = [{ text }];
+    for (const m of media) parts.push(m.uri ? { file_data: { mime_type: m.mime, file_uri: m.uri } } : { inline_data: { mime_type: m.mime, data: m.data } });
+    const body = {
+      system_instruction: { parts: [{ text: system }] },
+      contents: [{ role: 'user', parts }],
+      generationConfig: Object.assign({ temperature: json ? 0.5 : 0.8 }, json ? { responseMimeType: 'application/json' } : {})
+    };
+    const res = await safeFetch(`${GEMINI}/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.apiKey },
+      body: JSON.stringify(body)
+    });
+    const j = await readJson(res);
+    const out = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || '').join('');
+    if (!out.trim()) {
+      const reason = j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason;
+      throw new Error(`A IA não devolveu conteúdo${reason ? ` (${reason})` : ''}. Tente de novo.`);
+    }
+    return out;
+  }
+
+  async function callOpenAI({ system, text, json, settings }) {
+    const model = settings.model || DEFAULT_MODELS.openai;
+    const res = await safeFetch(`${OPENAI}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
+      body: JSON.stringify(Object.assign({
+        model,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: text }]
+      }, json ? { response_format: { type: 'json_object' } } : {}))
+    });
+    const j = await readJson(res);
+    const out = j.choices?.[0]?.message?.content || '';
+    if (!out.trim()) throw new Error('A IA não devolveu conteúdo. Tente de novo.');
+    return out;
+  }
+
+  function call(opts) {
+    if (opts.settings.provider === 'gemini') return callGemini(opts);
+    if (opts.settings.provider === 'openai') return callOpenAI(opts);
+    throw new Error('Nenhum provedor de IA configurado.');
+  }
+
+  /* ---------------- Tarefas de alto nível ---------------- */
+
+  async function generateSummary(material, settings, titleHint) {
+    const text = `Nome da matéria informado pelo estudante: ${titleHint && titleHint.trim() ? titleHint.trim() : '(não informado — deduza pelo conteúdo)'}
+
+MATERIAL DA AULA:
+${material.text || '(o conteúdo está no(s) arquivo(s) anexado(s))'}`;
+    let md = await call({ system: SUMMARY_SYSTEM, text, media: material.media, json: false, settings });
+    md = md.replace(/^```(?:markdown|md)?\s*/i, '').replace(/```\s*$/, '').trim();
+    return md;
+  }
+
+  function parseJsonLoose(s) {
+    const clean = String(s).replace(/^```(?:json)?\s*/i, '').replace(/```\s*$/, '').trim();
+    try { return JSON.parse(clean); } catch (_) { /* tenta recortar */ }
+    const a = clean.indexOf('{'), b = clean.lastIndexOf('}');
+    if (a >= 0 && b > a) return JSON.parse(clean.slice(a, b + 1));
+    throw new Error('Resposta da IA veio em formato inesperado.');
+  }
+
+  function toIndex(v) {
+    if (typeof v === 'number') return v;
+    const s = String(v ?? '').trim().toUpperCase();
+    if (/^[A-D]/.test(s)) return 'ABCD'.indexOf(s[0]);
+    const n = parseInt(s, 10);
+    return Number.isNaN(n) ? -1 : n;
+  }
+
+  function normalizeQuiz(obj) {
+    const arr = Array.isArray(obj) ? obj : (obj.questoes || obj.questions || obj.quiz || []);
+    return arr.map((q) => ({
+      enunciado: String(q.enunciado || q.pergunta || q.question || '').trim(),
+      alternativas: (q.alternativas || q.opcoes || q.options || []).map((a) => String(typeof a === 'object' ? (a.texto || a.text || '') : a).replace(/^\s*[A-Da-d]\s*[).:\-]\s+/, '').trim()),
+      correta: toIndex(q.correta ?? q.resposta ?? q.answer ?? q.correct),
+      explicacao: String(q.explicacao || q.explanation || q.justificativa || '').trim()
+    })).filter((q) => q.enunciado && q.alternativas.length === 4 && q.correta >= 0 && q.correta <= 3);
+  }
+
+  async function generateQuiz(subject, settings) {
+    const text = `Matéria: ${subject.title}\n\nRESUMO ESTUDADO:\n${subject.summary}`;
+    let lastErr;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const raw = await call({ system: QUIZ_SYSTEM, text, json: true, settings });
+        const qs = normalizeQuiz(parseJsonLoose(raw));
+        if (qs.length >= 10) return qs.slice(0, 10);
+        lastErr = new Error(`A IA gerou só ${qs.length} questões válidas.`);
+      } catch (e) {
+        lastErr = e;
+        if (/Chave|limite|Modelo não|conexão/i.test(e.message)) break; // erros que repetir não resolve
+      }
+    }
+    throw lastErr;
+  }
+
+  return { DEFAULT_MODELS, kindOf, prepareMaterial, generateSummary, generateQuiz };
+})();

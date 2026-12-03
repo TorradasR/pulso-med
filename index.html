@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0E6E68" />
+  <meta name="description" content="Pulso — resumos humanizados, simulados e ofensiva de corações para estudantes de medicina." />
+  <title>Pulso · Estudos de Medicina</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❤️</text></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <a class="skip" href="#main">Pular para o conteúdo</a>
+
+  <!-- Cabeçalho fixo -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M2 17h7l3-7 5 14 3-7h10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="brand-name">Pulso</span>
+        <span class="demo-badge" id="demoBadge" hidden>Demo</span>
+      </div>
+      <div class="topbar-right">
+        <button class="heart-pill" id="heartPill" data-action="tab" data-tab="calendario" aria-label="Ver calendário de corações">
+          <span class="heart-ico" aria-hidden="true">❤️</span>
+          <strong id="heartTotal">0</strong>
+          <span class="streak" id="streakLabel">0 dias seguidos</span>
+        </button>
+        <button class="icon-btn account-btn" id="accountBtn" data-action="openAccount" aria-label="Minha conta"></button>
+        <button class="icon-btn" data-action="openSettings" aria-label="Configurações">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="read-progress" aria-hidden="true"><span id="readBar"></span></div>
+  </header>
+
+  <main id="main" class="container">
+    <section id="tab-teoria" class="tab" data-tab="teoria" aria-label="Teoria"></section>
+    <section id="tab-teste" class="tab" data-tab="teste" aria-label="Teste" hidden></section>
+    <section id="tab-calendario" class="tab" data-tab="calendario" aria-label="Calendário" hidden></section>
+    <section id="tab-amigos" class="tab" data-tab="amigos" aria-label="Amigos" hidden></section>
+    <p class="disclaimer">Conteúdo gerado por IA para apoio ao estudo. Confira sempre com a bibliografia da sua faculdade.</p>
+  </main>
+
+  <!-- Navegação inferior -->
+  <nav class="tabbar" aria-label="Navegação principal">
+    <button class="tab-btn" data-action="tab" data-tab="teoria">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 20.5A2.5 2.5 0 0 0 6.5 23H20v-5"/><path d="M9 8h7M9 12h5"/></svg>
+      <span>Teoria</span>
+    </button>
+    <button class="tab-btn" data-action="tab" data-tab="teste">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12 3 3 5-6"/></svg>
+      <span>Teste</span>
+    </button>
+    <button class="tab-btn" data-action="tab" data-tab="calendario">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="17" rx="3"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="M12 18.5s-3.2-1.9-3.2-4a1.7 1.7 0 0 1 3.2-.8 1.7 1.7 0 0 1 3.2.8c0 2.1-3.2 4-3.2 4z" class="fill"/></svg>
+      <span>Calendário</span>
+    </button>
+    <button class="tab-btn" data-action="tab" data-tab="amigos">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.6a3.5 3.5 0 0 1 0 6.8M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/></svg>
+      <span>Amigos</span>
+    </button>
+    <div class="nav-extra" id="navExtra" aria-label="Resumo do dia"></div>
+  </nav>
+
+  <!-- Processando (IA) -->
+  <div class="busy" id="busy" hidden role="status" aria-live="polite">
+    <div class="busy-card">
+      <svg class="ecg" viewBox="0 0 220 60" aria-hidden="true"><polyline points="0,32 50,32 60,32 66,22 72,32 84,32 92,6 100,56 108,32 124,32 134,25 144,32 220,32"/></svg>
+      <p id="busyMsg">Processando…</p>
+      <small>Isso pode levar alguns segundos.</small>
+    </div>
+  </div>
+
+  <!-- Configurações -->
+  <dialog id="settingsDialog" class="sheet" aria-labelledby="settingsTitle">
+    <form method="dialog" class="sheet-body" id="settingsForm">
+      <div class="sheet-head">
+        <h2 id="settingsTitle">Configurações</h2>
+        <button class="icon-btn" value="cancel" aria-label="Fechar">✕</button>
+      </div>
+
+      <fieldset class="providers">
+        <legend>Motor de IA</legend>
+        <label class="provider">
+          <input type="radio" name="provider" value="demo" />
+          <span><strong>Modo Demonstração</strong><small>Funciona sem chave. Usa a matéria pronta de Fisiologia Cardiovascular.</small></span>
+        </label>
+        <label class="provider">
+          <input type="radio" name="provider" value="gemini" />
+          <span><strong>Google Gemini</strong><small>Lê PDF, PPTX e entende áudio da aula direto (recomendado para áudios).</small></span>
+        </label>
+        <label class="provider">
+          <input type="radio" name="provider" value="openai" />
+          <span><strong>OpenAI</strong><small>Transcreve o áudio com Whisper e gera resumo e questões.</small></span>
+        </label>
+      </fieldset>
+
+      <div id="keyFields">
+        <label class="field">
+          <span>Chave de API</span>
+          <div class="key-row">
+            <input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="Cole sua chave aqui" />
+            <button type="button" class="btn ghost sm" data-action="toggleKey">Mostrar</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Modelo <small id="modelHint"></small></span>
+          <input type="text" id="modelInput" autocomplete="off" spellcheck="false" />
+        </label>
+        <p class="note">🔒 A chave fica salva só neste navegador (LocalStorage) e é enviada apenas para o provedor escolhido.</p>
+      </div>
+
+      <div class="sheet-actions">
+        <button type="button" class="btn primary block" data-action="saveSettings">Salvar</button>
+      </div>
+
+      <details class="danger">
+        <summary>Dados e backup</summary>
+        <div class="danger-body">
+          <button type="button" class="btn ghost sm" data-action="exportData">Exportar meus dados (.json)</button>
+          <button type="button" class="btn danger-btn sm" data-action="clearData">Apagar todos os dados</button>
+        </div>
+      </details>
+    </form>
+  </dialog>
+
+  <!-- Celebração -->
+  <dialog id="celebrateDialog" class="celebrate" aria-labelledby="celebrateTitle">
+    <div class="burst" id="burst" aria-hidden="true"></div>
+    <div class="celebrate-body">
+      <div class="big-heart" aria-hidden="true">❤️</div>
+      <p class="plus-one" id="plusOne">+1 coração</p>
+      <h2 id="celebrateTitle">Sessão concluída!</h2>
+      <p class="celebrate-msg" id="celebrateMsg"></p>
+      <div class="celebrate-stats" id="celebrateStats"></div>
+      <div class="celebrate-actions">
+        <button class="btn primary block" data-action="celebrateToCalendar">Ver meu calendário</button>
+        <button class="btn ghost block" data-action="closeCelebrate">Fechar</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Detalhe do dia -->
+  <dialog id="dayDialog" class="sheet small" aria-labelledby="dayTitle">
+    <form method="dialog" class="sheet-body">
+      <div class="sheet-head">
+        <h2 id="dayTitle">Dia</h2>
+        <button class="icon-btn" value="cancel" aria-label="Fechar">✕</button>
+      </div>
+      <div id="dayBody"></div>
+    </form>
+  </dialog>
+
+  <!-- Conta -->
+  <dialog id="accountDialog" class="sheet" aria-labelledby="accountTitle">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <h2 id="accountTitle">Sua conta</h2>
+        <button class="icon-btn" data-action="closeDialog" data-id="accountDialog" aria-label="Fechar">✕</button>
+      </div>
+      <div id="accountBody"></div>
+    </div>
+  </dialog>
+
+  <!-- Perfil compartilhado -->
+  <dialog id="profileDialog" class="sheet" aria-labelledby="profileTitle">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <h2 id="profileTitle">Perfil</h2>
+        <button class="icon-btn" data-action="closeDialog" data-id="profileDialog" aria-label="Fechar">✕</button>
+      </div>
+      <div id="profileBody"></div>
+    </div>
+  </dialog>
+
+  <!-- Tela de entrada (modo só para convidados) -->
+  <div class="gate" id="gate" hidden>
+    <div class="gate-card">
+      <div class="gate-brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M2 17h7l3-7 5 14 3-7h10" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Pulso</span>
+      </div>
+      <h1>Estudos da turma</h1>
+      <p class="lede">Resumos humanizados, simulados e a ofensiva de corações ❤️. Entrada só para convidados.</p>
+      <div id="gateBody"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="js/demo-content.js"></script>
+  <script src="js/markdown.js"></script>
+  <script src="js/ai.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/cloud.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

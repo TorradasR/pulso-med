@@ -1,0 +1,21 @@
+# Sistema
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editores
+.vscode/
+.idea/
+*.swp
+
+# Node (caso adicione dependências no futuro)
+node_modules/
+npm-debug.log*
+
+# Segredos — nunca suba chaves de API
+.env
+.env.*
+*.key
+
+# Backups exportados pelo app (contêm seus dados de estudo)
+pulso-backup-*.json
