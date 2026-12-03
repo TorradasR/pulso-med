@@ -63,7 +63,8 @@
     currentSubjectId: null,
     quizProgress: null,    // { subjectId, questions[], index, answers[], finished, finishedAt, score, message, concluded }
     hearts: {},            // { 'AAAA-MM-DD': { sessions: [{ subjectId, title, score, total, at }] } }
-    ownerId: null          // conta dona dos corações deste aparelho (null = nunca entrou)
+    events: [],            // datas do aluno: { id, date, time, type, title, materia, notes }
+    ownerId: null         // conta dona dos corações deste aparelho (null = nunca entrou)
   });
 
   function load() {
@@ -72,6 +73,7 @@
       if (!raw) return defaults();
       const s = Object.assign(defaults(), JSON.parse(raw));
       s.settings = Object.assign(defaults().settings, s.settings);
+      if (!Array.isArray(s.events)) s.events = [];
       s.settings.model = ''; // modelo antigo digitado à mão deixa de valer: agora é automático
       return s;
     } catch (_) { return defaults(); }
@@ -85,9 +87,11 @@
   const ui = {
     tab: sessionStorage.getItem('pulso.tab') || 'teoria',
     teoriaMode: null,   // 'upload' | 'reading'
-    files: [], notes: '', title: '',
+    files: [], notes: '', title: '', materia: '',
+    libDisc: null,      // disciplina aberta na Biblioteca
+    editingEvent: null,
     quizLoading: false, quizError: null,
-    cal: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+    cal: null,          // mês aberto no calendário (definido ao abrir, dentro de jan–jun/2027)
     cloud: {
       status: 'off',        // off | loading | ready | error
       error: '', user: null, profile: null,
@@ -134,9 +138,116 @@
     const p = progressFor(s);
     const today = dayKey();
     return {
-      read: !!(s && s.readAt && dayKey(new Date(s.readAt)) === today),
+      read: !!(s && ((s.readAt && dayKey(new Date(s.readAt)) === today) || s.openedDay === today)),
       tested: !!(p && p.finished && dayKey(new Date(p.finishedAt)) === today),
       heart: !!state.hearts[today]
+    };
+  }
+
+  /* ---------------- Biblioteca de resumos prontos ---------------- */
+  // IA desligada (padrão): o aluno estuda só pela Biblioteca. Liga com ia: true em js/config.js
+  const AI_ON = !!(window.PULSO_CONFIG && window.PULSO_CONFIG.ia === true);
+  const LIB = window.PULSO_BIBLIOTECA || { disciplinas: [] };
+  const libKey = (d, t) => `${d}/${t}`;
+  const libSubjectId = (d, t) => `lib:${libKey(d, t)}`;
+  const findDisc = (id) => LIB.disciplinas.find((d) => d.id === id) || null;
+  const discByName = (name) => { const n = baseMateria(name); return n ? LIB.disciplinas.find((d) => baseMateria(d.nome) === n || baseMateria(d.nome).includes(n) || n.includes(baseMateria(d.nome))) || null : null; };
+  const readyTemas = (d) => (d ? d.temas.filter((t) => t.pronto) : []);
+
+  const temaCache = {};
+  /** Baixa o arquivo do tema (resumo + questões) só quando o aluno abre. */
+  function loadTema(discId, temaId) {
+    const key = libKey(discId, temaId);
+    if (!temaCache[key]) {
+      temaCache[key] = new Promise((resolve, reject) => {
+        const have = window.PULSO_TEMAS && window.PULSO_TEMAS[key];
+        if (have) return resolve(have);
+        const s = document.createElement('script');
+        s.src = `conteudo/${discId}/${temaId}.js`;
+        s.onload = () => (window.PULSO_TEMAS && window.PULSO_TEMAS[key] ? resolve(window.PULSO_TEMAS[key]) : reject(new Error('Tema sem conteúdo.')));
+        s.onerror = () => { delete temaCache[key]; reject(new Error('Não consegui abrir esse tema. Verifique sua internet e tente de novo.')); };
+        document.head.appendChild(s);
+      });
+    }
+    return temaCache[key];
+  }
+
+  /* ---------------- Datas: provas, trabalhos e calendário da faculdade ---------------- */
+  const FAC = window.PULSO_FACULDADE || { disciplinas: [], eventos: [] };
+  const INTENSIVE_DAYS = 7;   // modo intensivo liga quando faltam até 7 dias para uma prova
+  const EV_TYPES = {
+    prova: { icon: '📝', label: 'Prova', cls: 'prova' },
+    trabalho: { icon: '📚', label: 'Trabalho', cls: 'trabalho' },
+    seminario: { icon: '🎤', label: 'Seminário', cls: 'seminario' },
+    lembrete: { icon: '📌', label: 'Lembrete', cls: 'lembrete' },
+    repositiva: { icon: '🔁', label: 'Repositiva', cls: 'trabalho' },
+    exame: { icon: '🧪', label: 'Exame', cls: 'trabalho' },
+    feriado: { icon: '🏖️', label: 'Feriado', cls: 'feriado' },
+    recesso: { icon: '🏖️', label: 'Recesso', cls: 'feriado' },
+    evento: { icon: '🏛️', label: 'Evento', cls: 'evento' }
+  };
+  const evType = (t) => EV_TYPES[t] || EV_TYPES.evento;
+  const norm = (s) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const daysBetween = (a, b) => Math.round((keyToDate(b) - keyToDate(a)) / 86400000);
+  const shortDate = (k) => keyToDate(k).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  function whenLabel(k) {
+    const n = daysBetween(dayKey(), k);
+    return n === 0 ? 'hoje' : n === 1 ? 'amanhã' : n === -1 ? 'ontem' : n > 0 ? `em ${n} dias` : `há ${-n} dias`;
+  }
+
+  function allEvents() {
+    const fac = (FAC.eventos || []).map((e, i) => ({
+      id: 'fac-' + i, fixed: true, date: e.data, end: e.ate || e.data, type: e.tipo || 'evento',
+      title: e.titulo || '', materia: e.disciplina || '', time: e.hora || '', notes: e.obs || ''
+    }));
+    const mine = (state.events || []).map((e) => ({ ...e, end: e.end || e.date }));
+    return fac.concat(mine).sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+  }
+  const eventsOn = (k, list = allEvents()) => list.filter((e) => e.date <= k && k <= e.end);
+
+  // O calendário do app cobre só o período do calendário oficial (jan–jun/2027)
+  const monthOf = (ym) => { const [y, m] = String(ym || '').split('-').map(Number); return y && m ? new Date(y, m - 1, 1) : null; };
+  const CAL_MIN = monthOf(FAC.inicio);
+  const CAL_MAX = monthOf(FAC.fim);
+  function clampMonth(d) {
+    const m = new Date(d.getFullYear(), d.getMonth(), 1);
+    if (CAL_MIN && m < CAL_MIN) return new Date(CAL_MIN);
+    if (CAL_MAX && m > CAL_MAX) return new Date(CAL_MAX);
+    return m;
+  }
+  const inCalRange = (k) => (!FAC.inicio || k.slice(0, 7) >= FAC.inicio) && (!FAC.fim || k.slice(0, 7) <= FAC.fim);
+
+  // Matérias conhecidas: as da faculdade + as que o aluno usou
+  function materias() {
+    const seen = new Map();
+    const add = (m) => { const t = String(m || '').trim(); if (t && !seen.has(norm(t))) seen.set(norm(t), t); };
+    (FAC.disciplinas || []).forEach(add);
+    (state.events || []).forEach((e) => add(e.materia));
+    state.subjects.forEach((s) => add(s.materia));
+    return Array.from(seen.values());
+  }
+  // "Farmacologia II" casa com resumos marcados como Farmacologia (ignora I, II, III…)
+  const baseMateria = (m) => norm(m).replace(/\s+\b(i{1,3}|iv|v|vi{0,3})\b\s*$/, '').trim();
+  function matchesMateria(subj, materia) {
+    const m = baseMateria(materia);
+    if (!m) return true;
+    const own = baseMateria(subj.materia);
+    if (own) return own === m || own.includes(m) || m.includes(own);
+    return norm(subj.title).includes(m);
+  }
+  const studySubjects = () => state.subjects.filter((s) => !s.relampago);
+
+  /** Prova mais próxima dentro da janela do modo intensivo (ou acontecendo agora). */
+  function intensiveInfo() {
+    const today = dayKey();
+    const exams = allEvents().filter((e) => e.type === 'prova' && e.end >= today);
+    if (!exams.length) return null;
+    const next = exams[0];
+    const until = daysBetween(today, next.date);
+    if (until > INTENSIVE_DAYS) return null;
+    return {
+      exam: next, days: Math.max(0, until), ongoing: until <= 0,
+      others: exams.slice(1).filter((e) => daysBetween(today, e.date) <= INTENSIVE_DAYS)
     };
   }
 
@@ -156,7 +267,8 @@
   function renderHeader(bump) {
     $('#heartTotal').textContent = heartsTotal();
     $('#streakLabel').textContent = plural(streakNow(), 'dia seguido', 'dias seguidos');
-    $('#demoBadge').hidden = state.settings.provider !== 'demo';
+    $('#demoBadge').hidden = !AI_ON || state.settings.provider !== 'demo';
+    document.body.classList.toggle('no-ai', !AI_ON);
     const acc = $('#accountBtn');
     const prof = ui.cloud.profile;
     acc.innerHTML = prof
@@ -164,7 +276,27 @@
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>';
     acc.setAttribute('aria-label', prof ? `Minha conta (@${prof.username})` : 'Entrar ou criar conta');
     if (bump) { const p = $('#heartPill'); p.classList.remove('bump'); void p.offsetWidth; p.classList.add('bump'); }
+    renderIntensiveBar();
     renderNavExtra();
+  }
+
+  function examLabel(info) {
+    const e = info.exam;
+    if (info.ongoing) return `${esc(e.title)} acontecendo agora${e.end > e.date ? ` (até ${shortDate(e.end)})` : ''}`;
+    return `${esc(e.title)} ${info.days === 0 ? 'é hoje' : info.days === 1 ? 'é amanhã' : `em ${info.days} dias`}`;
+  }
+
+  function renderIntensiveBar() {
+    const info = intensiveInfo();
+    document.body.classList.toggle('intensivo', !!info);
+    const bar = $('#intensiveBar');
+    if (!info) { bar.hidden = true; bar.innerHTML = ''; return; }
+    const more = info.others.length ? `<span class="ib-more">+${plural(info.others.length, 'prova', 'provas')} esta semana</span>` : '';
+    bar.hidden = false;
+    bar.innerHTML = `
+      <span class="ib-fire" aria-hidden="true">🔥</span>
+      <span class="ib-text"><b>Modo intensivo</b><span>${examLabel(info)}${info.exam.materia ? ` · ${esc(info.exam.materia)}` : ''}</span>${more}</span>
+      ${ui.tab === 'teoria' && ui.teoriaMode !== 'reading' ? '' : '<button class="btn sm ib-btn" data-action="showPlan">Ver plano</button>'}`;
   }
 
   // Painel extra da barra lateral (só aparece em telas largas)
@@ -172,7 +304,15 @@
     const st = todayStatus();
     const subj = currentSubject();
     const step = (ok, label) => `<li class="${ok ? 'done' : ''}"><span class="dot">${ok ? '✓' : ''}</span>${label}</li>`;
-    $('#navExtra').innerHTML = `
+    const today = dayKey();
+    const nextExam = allEvents().find((e) => e.type === 'prova' && e.end >= today);
+    const examCard = nextExam ? `
+      <button class="ne-card ne-exam" data-action="tab" data-tab="calendario">
+        <p class="ne-label">Próxima prova</p>
+        <b>${esc(nextExam.title)}</b>
+        <span>${nextExam.date <= today ? 'acontecendo agora' : `${whenLabel(nextExam.date)} · ${shortDate(nextExam.date)}`}</span>
+      </button>` : '';
+    $('#navExtra').innerHTML = examCard + `
       <div class="ne-card">
         <p class="ne-label">Hoje</p>
         <ul class="ne-steps">${step(st.read, 'Leitura')}${step(st.tested, 'Teste')}${step(st.heart, 'Coração do dia')}</ul>
@@ -196,6 +336,7 @@
   }
 
   function render() {
+    $('#materiasList').innerHTML = materias().map((m) => `<option value="${esc(m)}"></option>`).join('');
     renderHeader();
     if (ui.tab === 'teoria') renderTeoria();
     else if (ui.tab === 'teste') renderTeste();
@@ -213,32 +354,123 @@
     const el = $('#tab-teoria');
     const subj = currentSubject();
     if (ui.teoriaMode === null) {
-      const p = progressFor(subj);
-      ui.teoriaMode = subj && !(p && p.concluded) ? 'reading' : 'upload';
+      // volta para o resumo que estava aberto, se o estudo dele ainda não foi finalizado hoje
+      ui.teoriaMode = subj && !subj.relampago && !finishedToday(subj) ? 'reading' : 'upload';
     }
     if (ui.teoriaMode === 'writing' && ui.live) { el.innerHTML = writingHTML(ui.live.text); return; }
-    if (ui.teoriaMode === 'reading' && subj) { el.innerHTML = readingHTML(subj); return; }
+    if (ui.teoriaMode === 'reading' && subj && !subj.relampago) { el.innerHTML = readingHTML(subj); return; }
     ui.teoriaMode = 'upload';
+    if (!AI_ON) { el.innerHTML = libraryHTML(); return; }
     el.innerHTML = uploadHTML();
     renderFileList();
+  }
+
+  /* ---------------- Biblioteca: disciplinas → temas ---------------- */
+  const finishedToday = (subj) => !!(subj && subj.finishedDay === dayKey());
+  const temaStudied = (d, t) => { const s = state.subjects.find((x) => x.id === libSubjectId(d, t)); return s && s.finishedDay ? s : null; };
+
+  function libraryHTML() {
+    const st = todayStatus();
+    const today = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+    const track = `
+      <div class="track area-track" aria-label="Progresso de hoje">
+        <div class="track-step ${st.read ? 'done' : ''}"><span class="dot">${st.read ? '✓' : '1'}</span>Leitura</div>
+        <div class="track-step ${st.tested ? 'done' : ''}"><span class="dot">${st.tested ? '✓' : '2'}</span>Teste <small>opcional</small></div>
+        <div class="track-step heart ${st.heart ? 'done' : ''}"><span class="dot">${st.heart ? '❤' : '3'}</span>Coração</div>
+      </div>`;
+    const d = ui.libDisc && findDisc(ui.libDisc);
+    if (d) {
+      const temas = d.temas.map((t) => {
+        const done = temaStudied(d.id, t.id);
+        return t.pronto
+          ? `<li><button class="tema ${done ? 'done' : ''}" data-action="openTema" data-d="${d.id}" data-t="${t.id}">
+              <span class="t-mark" aria-hidden="true">${done ? '✓' : '📖'}</span>
+              <span class="t-main"><span class="t-title">${esc(t.titulo)}</span><span class="t-sub">${done ? `estudado em ${fmtDate(keyToDate(done.finishedDay))}` : 'resumo pronto'}</span></span>
+              <span class="t-go" aria-hidden="true">›</span></button></li>`
+          : `<li><div class="tema soon"><span class="t-mark" aria-hidden="true">⏳</span><span class="t-main"><span class="t-title">${esc(t.titulo)}</span><span class="t-sub">em breve</span></span></div></li>`;
+      }).join('');
+      return `
+      ${intensivePlanHTML()}
+      <div class="lib">
+        <button class="link" data-action="libHome">← Todas as disciplinas</button>
+        <section class="hero lib-hero">
+          <p class="eyebrow">${d.icone || '📘'} Disciplina</p>
+          <h1>${esc(d.nome)}</h1>
+          <p class="lede">${readyTemas(d).length ? 'Escolha o tema, leia o resumo e finalize o estudo para ganhar o coração do dia.' : 'Os resumos desta disciplina estão sendo preparados.'}</p>
+        </section>
+        ${temas ? `<ul class="temas">${temas}</ul>` : '<p class="muted">Nenhum tema publicado ainda. Volte em breve! 📚</p>'}
+      </div>`;
+    }
+    const cur = currentSubject();
+    const resume = cur && cur.library && !finishedToday(cur)
+      ? `<button class="card resume-card" data-action="openSubject" data-id="${cur.id}"><span class="eyebrow">Continuar lendo</span><b>${esc(cur.title)}</b><span class="muted">${esc(cur.materia)}</span></button>` : '';
+    const cards = LIB.disciplinas.map((x) => {
+      const ready = readyTemas(x).length;
+      const done = x.temas.filter((t) => t.pronto && temaStudied(x.id, t.id)).length;
+      const pct = ready ? Math.round((done / ready) * 100) : 0;
+      return `<li><button class="disc ${ready ? '' : 'empty'}" data-action="openDisc" data-id="${x.id}">
+        <span class="d-ico" aria-hidden="true">${x.icone || '📘'}</span>
+        <span class="d-main"><span class="d-name">${esc(x.nome)}</span>
+          <span class="d-sub">${ready ? `${plural(ready, 'resumo', 'resumos')} · ${done} estudado${done === 1 ? '' : 's'}` : 'em breve'}</span>
+          ${ready ? `<span class="progress d-bar"><span style="width:${pct}%"></span></span>` : ''}</span>
+      </button></li>`;
+    }).join('');
+    return `
+    ${intensivePlanHTML()}
+    <div class="lib">
+      <section class="hero lib-hero">
+        <p class="eyebrow">${esc(today)}</p>
+        <h1>O que vamos estudar hoje?</h1>
+        <p class="lede">Escolha a disciplina, leia o resumo e toque em <b>Finalizar estudo</b> para ganhar o coração do dia. O teste é opcional, para quem quiser se desafiar.</p>
+      </section>
+      ${track}
+      ${resume}
+      <div class="section-title"><h2>Disciplinas${FAC.periodo ? ` · ${esc(FAC.periodo)}` : ''}</h2></div>
+      <ul class="discs">${cards}</ul>
+    </div>`;
+  }
+
+  async function openTema(discId, temaId) {
+    const d = findDisc(discId);
+    const t = d && d.temas.find((x) => x.id === temaId);
+    if (!t || !t.pronto) return;
+    setBusy(true, 'Abrindo o resumo…');
+    try {
+      const data = await loadTema(discId, temaId);
+      const id = libSubjectId(discId, temaId);
+      let subj = state.subjects.find((s) => s.id === id);
+      if (!subj) {
+        subj = { id, library: true, createdAt: new Date().toISOString(), readAt: null, attempts: [], quizSeen: [], sources: [] };
+        state.subjects.unshift(subj);
+      }
+      // o conteúdo vem sempre do arquivo: correções publicadas chegam para todos
+      Object.assign(subj, { title: data.titulo || t.titulo, materia: d.nome, summary: data.resumo, quiz: data.questoes || [], demo: false, openedDay: dayKey() });
+      state.currentSubjectId = id;
+      save();
+      ui.teoriaMode = 'reading'; ui.quizError = null;
+      renderTeoria(); updateReadBar(); window.scrollTo(0, 0);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally { setBusy(false); }
   }
 
   function uploadHTML() {
     const st = todayStatus();
     const today = new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
     const demo = state.settings.provider === 'demo';
-    const history = state.subjects.map((s) => {
+    const history = studySubjects().map((s) => {
       const best = s.attempts && s.attempts.length ? Math.max(...s.attempts.map((a) => a.score)) : null;
       return `<li class="history-item">
         <button class="open" data-action="openSubject" data-id="${s.id}">
           <span class="h-title">${esc(s.title)}</span>
-          <span class="h-sub">${fmtDate(s.createdAt)} · ${best === null ? 'sem teste ainda' : `melhor nota ${best}/${QUIZ_SIZE}`}${s.demo ? ' · demo' : ''}</span>
+          <span class="h-sub">${s.materia ? esc(s.materia) + ' · ' : ''}${fmtDate(s.createdAt)} · ${best === null ? 'sem teste ainda' : `melhor nota ${best}/${QUIZ_SIZE}`}${s.demo ? ' · demo' : ''}</span>
         </button>
         <button class="icon-btn del" data-action="deleteSubject" data-id="${s.id}" aria-label="Excluir resumo ${esc(s.title)}">🗑️</button>
       </li>`;
     }).join('');
 
     return `
+    ${intensivePlanHTML()}
     <div class="teoria-grid">
       <section class="hero area-hero">
         <p class="eyebrow">${esc(today)}</p>
@@ -268,8 +500,13 @@
         </label>
 
         <label class="field">
-          <span>Nome da matéria <small>(opcional — a IA deduz)</small></span>
-          <input type="text" id="titleInput" value="${esc(ui.title)}" placeholder="Ex.: Sistema Nervoso Autônomo" />
+          <span>Disciplina <small>(liga o resumo às provas do calendário)</small></span>
+          <input type="text" id="materiaInput" value="${esc(ui.materia)}" list="materiasList" autocomplete="off" placeholder="Ex.: Imunologia" />
+        </label>
+
+        <label class="field">
+          <span>Tema da aula <small>(opcional — a IA deduz)</small></span>
+          <input type="text" id="titleInput" value="${esc(ui.title)}" placeholder="Ex.: Hipersensibilidade tipo I" />
         </label>
 
         <button class="btn primary block" id="genBtn" data-action="generate">✨ Gerar resumo humanizado</button>
@@ -290,6 +527,101 @@
 
       ${history ? `<div class="area-hist"><div class="section-title"><h2>Seus resumos</h2><span class="muted">${state.subjects.length}</span></div><ul class="history">${history}</ul></div>` : ''}
     </div>`;
+  }
+
+  /* ---------------- Modo intensivo: plano até a prova ---------------- */
+  function intensivePlanHTML() {
+    const info = intensiveInfo();
+    if (!info) return '';
+    const e = info.exam;
+    const today = dayKey();
+    const disc = !AI_ON && e.materia ? discByName(e.materia) : null;
+    const related = AI_ON
+      ? (e.materia ? studySubjects().filter((s) => matchesMateria(s, e.materia)) : [])
+      : readyTemas(disc);
+    // O que revisar: os resumos da matéria; sem matéria (semana de provas), uma disciplina por vez
+    const items = !AI_ON
+      ? (disc ? related.map((t) => ({ label: t.titulo })) : LIB.disciplinas.map((d) => ({ label: d.nome.replace(/ –.*$/, ''), sub: readyTemas(d).length ? plural(readyTemas(d).length, 'resumo', 'resumos') : 'em breve' })))
+      : e.materia
+        ? related.map((s) => ({ label: s.title, id: s.id }))
+        : materias().map((m) => {
+          const n = studySubjects().filter((s) => matchesMateria(s, m)).length;
+          return { label: m, sub: n ? plural(n, 'resumo', 'resumos') : 'sem resumo ainda' };
+        });
+    const lastDay = info.ongoing ? e.end : e.date;
+    const nDays = Math.max(1, daysBetween(today, lastDay) + (info.ongoing ? 1 : 0));
+    const perDay = Math.max(1, Math.ceil(items.length / Math.max(1, nDays - (info.ongoing ? 0 : 1))));
+    const rows = [];
+    for (let i = 0; i < Math.min(nDays, 8); i++) {
+      const d = new Date(); d.setDate(d.getDate() + i);
+      const k = dayKey(d);
+      const label = i === 0 ? 'Hoje' : i === 1 ? 'Amanhã' : d.toLocaleDateString('pt-BR', { weekday: 'long' }).replace(/-feira/, '').replace(/^./, (c) => c.toUpperCase());
+      const isEve = !info.ongoing && i === nDays - 1 && nDays > 1;
+      const slice = isEve ? [] : items.slice(i * perDay, (i + 1) * perDay);
+      const task = isEve
+        ? '⚡ Revisão relâmpago de tudo e dormir cedo 😴'
+        : slice.length
+          ? slice.map((it) => `<span class="pl-item">${esc(it.label)}${it.sub ? ` <small>${esc(it.sub)}</small>` : ''}</span>`).join('')
+          : '⚡ Revisão relâmpago + refazer as questões que você errou';
+      const exams = eventsOn(k).filter((x) => x.type === 'prova');
+      rows.push(`<li class="${i === 0 ? 'now' : ''}"><span class="pl-day">${label}<small>${shortDate(k)}</small></span><span class="pl-task">${task}${exams.length && k >= e.date ? ` <span class="pl-exam">📝 ${esc(exams.map((x) => x.title).join(', '))}</span>` : ''}</span></li>`);
+    }
+    const hasQuiz = AI_ON
+      ? studySubjects().some((s) => s.quiz && s.quiz.length && (!e.materia || matchesMateria(s, e.materia)))
+      : (disc ? readyTemas(disc).length > 0 : LIB.disciplinas.some((d) => readyTemas(d).length));
+    const big = info.ongoing ? '📝' : info.days;
+    return `
+    <section class="card intensive-card" id="intensivePlan">
+      <div class="ic-head">
+        <div class="ic-count"><b>${big}</b><span>${info.ongoing ? 'em provas' : info.days === 1 ? 'dia' : 'dias'}</span></div>
+        <div>
+          <p class="eyebrow">🔥 Modo intensivo</p>
+          <h2>${esc(e.title)}${e.materia ? ` · ${esc(e.materia)}` : ''}</h2>
+          <p class="muted">${info.ongoing ? `Semana de provas até ${shortDate(e.end)}.` : `${keyToDate(e.date).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' })}${e.time ? ` às ${esc(e.time)}` : ''}.`} Foco total: revisão curta todo dia rende mais que maratona na véspera.</p>
+        </div>
+      </div>
+      <ol class="plan">${rows.join('')}</ol>
+      ${e.materia && !related.length ? `<p class="note">${AI_ON ? `Você ainda não tem resumos de <b>${esc(e.materia)}</b>. Gere um aqui embaixo, escolhendo a disciplina, e ele entra no plano.` : `Os resumos de <b>${esc(e.materia)}</b> ainda não foram publicados na Biblioteca.`}</p>` : ''}
+      <div class="row ic-actions">
+        <button class="btn primary" data-action="relampago" data-materia="${esc(e.materia)}" ${hasQuiz ? '' : 'disabled'}>⚡ Revisão relâmpago</button>
+        <button class="btn ghost" data-action="tab" data-tab="calendario">📅 Ver calendário</button>
+      </div>
+      ${hasQuiz ? '<p class="note">10 questões misturadas dos resumos' + (e.materia ? ' dessa matéria' : ' de todas as disciplinas') + '. Depois, toque em Finalizar estudo para ganhar o coração do dia.</p>' : '<p class="note">A revisão relâmpago libera quando houver resumos com questões dessa matéria.</p>'}
+    </section>`;
+  }
+
+  /** Teste rápido com questões de vários resumos (sem IA). */
+  async function startRelampago(materia) {
+    let src;
+    if (!AI_ON) {
+      // Biblioteca: questões de todos os temas prontos da disciplina (ou de todas, na semana de provas)
+      const disc = materia ? discByName(materia) : null;
+      const discs = disc ? [disc] : LIB.disciplinas;
+      const wanted = discs.flatMap((d) => readyTemas(d).map((t) => [d, t]));
+      setBusy(true, 'Separando as questões…');
+      const loaded = await Promise.all(wanted.map(([d, t]) => loadTema(d.id, t.id).then((x) => ({ title: x.titulo || t.titulo, quiz: x.questoes || [] })).catch(() => null)));
+      setBusy(false);
+      src = loaded.filter((x) => x && x.quiz.length);
+    } else {
+      const withQuiz = studySubjects().filter((s) => s.quiz && s.quiz.length);
+      src = materia ? withQuiz.filter((s) => matchesMateria(s, materia)) : withQuiz;
+      if (!src.length) src = withQuiz;
+    }
+    if (!src.length) { toast('Ainda não há questões para essa revisão.'); return; }
+    const pool = shuffle(src.flatMap((s) => s.quiz)).slice(0, 60);
+    state.subjects = state.subjects.filter((s) => !s.relampago);
+    const subj = {
+      id: 'relampago', relampago: true, materia: materia || '',
+      title: `Revisão relâmpago${materia ? ' · ' + materia : ''}`,
+      summary: '', demo: false, sources: src.map((s) => s.title),
+      createdAt: new Date().toISOString(), readAt: new Date().toISOString(),
+      quiz: pool, quizSeen: [], attempts: []
+    };
+    state.subjects.push(subj);
+    state.currentSubjectId = subj.id;
+    ui.quizError = null;
+    startQuiz(subj);
+    switchTab('teste');
   }
 
   function renderFileList() {
@@ -324,21 +656,21 @@
   }
 
   function readingHTML(subj) {
-    const p = progressFor(subj);
-    const already = !!subj.readAt;
     const notice = subj.demoNotice
       ? `<div class="notice">🧪 <strong>Modo Demonstração:</strong> seu material não foi analisado — este é o resumo de exemplo. Conecte uma IA em ⚙️ para resumos dos seus próprios arquivos.</div>` : '';
-    const cta = p && p.concluded
-      ? `<div class="row"><button class="btn ghost" data-action="tab" data-tab="teste">Ver resultado do teste</button><button class="btn primary" data-action="newMaterial">Estudar outro material</button></div>`
-      : `<button class="btn primary block" data-action="finishReading">${already ? 'Ir para o Teste →' : 'Concluir Leitura e Ir para o Teste →'}</button>`;
+    const hasQuiz = subj.quiz && subj.quiz.length || AI_ON;
+    const testBtn = hasQuiz ? '<button class="btn ghost" data-action="takeTest">📝 Fazer teste <small>(opcional)</small></button>' : '';
+    const cta = finishedToday(subj)
+      ? `<div class="cta-row"><button class="btn ghost" data-action="newMaterial">📚 Outro tema</button>${testBtn}</div>`
+      : `<div class="cta-row"><button class="btn heart" data-action="finishStudy">✅ Finalizar estudo</button>${testBtn}</div>`;
     const toc = (subj.summary.match(/^##\s+.+$/gm) || []).map((h, i) =>
       `<li><a href="#sec-${i + 1}" data-action="toc" data-target="sec-${i + 1}">${esc(h.replace(/^##\s+/, '').replace(/[*_`]/g, ''))}</a></li>`).join('');
     return `
     <div class="reading-grid">
       <div class="reading-main">
         <div class="reading-top">
-          <button class="link" data-action="newMaterial">← Novo material</button>
-          <span class="tag">${subj.demo ? 'Demonstração' : 'Resumo da IA'} · ${fmtDate(subj.createdAt)}</span>
+          <button class="link" data-action="newMaterial">${AI_ON ? '← Novo material' : '← Biblioteca'}</button>
+          <span class="tag">${subj.library ? esc(subj.materia) : `${subj.demo ? 'Demonstração' : 'Resumo da IA'} · ${fmtDate(subj.createdAt)}`}${finishedToday(subj) ? ' · ❤️ estudado hoje' : ''}</span>
         </div>
         ${notice}
         <article class="card summary md" id="summaryArticle">${window.renderMarkdown(subj.summary)}</article>
@@ -422,8 +754,8 @@
     }
   }
 
-  function createSubject({ title, summary, demo = false, demoNotice = false, sources = [] }) {
-    const subj = { id: uid(), title, summary, demo, demoNotice, sources, createdAt: new Date().toISOString(), readAt: null, quiz: null, attempts: [] };
+  function createSubject({ title, summary, demo = false, demoNotice = false, sources = [], materia = '' }) {
+    const subj = { id: uid(), title, summary, demo, demoNotice, sources, materia: String(materia || '').trim(), createdAt: new Date().toISOString(), readAt: null, quiz: null, attempts: [] };
     state.subjects.unshift(subj);
     state.currentSubjectId = subj.id;
     save();
@@ -472,8 +804,8 @@
       });
       const h1 = md.match(/^#\s+(.+)$/m);
       const title = (ui.title.trim() || (h1 && h1[1].replace(/[*_`]/g, '').split(':')[0].trim()) || 'Matéria sem título').slice(0, 90);
-      createSubject({ title, summary: md, sources: ui.files.map((f) => f.name) });
-      ui.files = []; ui.notes = ''; ui.title = '';
+      createSubject({ title, summary: md, sources: ui.files.map((f) => f.name), materia: ui.materia });
+      ui.files = []; ui.notes = ''; ui.title = ''; ui.materia = '';
       ui.teoriaMode = 'reading';
       toast('Resumo pronto! Boa leitura 📖');
       // Já prepara as questões enquanto a pessoa lê: o teste abre na hora
@@ -503,8 +835,24 @@
   /* =========================================================
      ABA 2 — TESTE
      ========================================================= */
-  function startQuiz(subj) {
-    const questions = shuffle(subj.quiz).slice(0, QUIZ_SIZE).map((q) => {
+  /* O banco tem até 20 questões: cada teste usa 10 ainda não vistas.
+     "Refazer" repete as mesmas 10; "Novas questões" pega as outras 10 sem gastar pedido à IA. */
+  const unseenOf = (subj) => { const seen = new Set(subj.quizSeen || []); return (subj.quiz || []).filter((q) => !seen.has(q.enunciado)); };
+
+  function startQuiz(subj, retake) {
+    const prev = progressFor(subj);
+    let pick;
+    if (retake && prev) {
+      const same = new Set(prev.questions.map((q) => q.enunciado));
+      pick = subj.quiz.filter((q) => same.has(q.enunciado));
+    }
+    if (!pick || pick.length < QUIZ_SIZE) {
+      const unseen = shuffle(unseenOf(subj));
+      const seenQs = shuffle(subj.quiz.filter((q) => !unseen.includes(q)));
+      pick = unseen.concat(seenQs).slice(0, QUIZ_SIZE);
+    }
+    subj.quizSeen = Array.from(new Set([...(subj.quizSeen || []), ...pick.map((q) => q.enunciado)]));
+    const questions = shuffle(pick).map((q) => {
       const order = shuffle([0, 1, 2, 3]);
       return { enunciado: q.enunciado, alternativas: order.map((i) => q.alternativas[i]), correta: order.indexOf(q.correta), explicacao: q.explicacao };
     });
@@ -515,7 +863,10 @@
   async function ensureQuiz(forceNew) {
     const subj = currentSubject();
     if (!subj || ui.quizLoading) return;
-    if (forceNew && !subj.demo) subj.quiz = null;
+    // Biblioteca e revisão relâmpago: recomeça o sorteio entre as questões já salvas, sem IA
+    if (forceNew && (subj.relampago || subj.library || !AI_ON) && unseenOf(subj).length < QUIZ_SIZE) subj.quizSeen = [];
+    // Só pede um banco novo à IA quando não sobrar questão inédita para um teste inteiro
+    else if (forceNew && !subj.demo && unseenOf(subj).length < QUIZ_SIZE) subj.quiz = null;
 
     if (!subj.quiz) {
       if (subj.demo) {
@@ -524,7 +875,7 @@
         ui.quizLoading = true; ui.quizError = null;
         if (ui.tab === 'teste') renderTeste();
         try {
-          subj.quiz = await AI.generateQuiz(subj, state.settings);
+          subj.quiz = await AI.generateQuiz(subj, state.settings, subj.quizSeen || []);
         } catch (e) {
           console.error(e);
           ui.quizError = e.message || 'Não consegui gerar o simulado.';
@@ -549,8 +900,9 @@
       el.innerHTML = emptyHTML('📚', 'Nada para testar ainda', 'O simulado é gerado a partir do resumo que você estudar. Comece pela Teoria.', `<button class="btn primary" data-action="tab" data-tab="teoria">Ir para a Teoria</button>`);
       return;
     }
-    if (!subj.readAt) {
-      el.innerHTML = emptyHTML('📖', 'Primeiro, a leitura', `Termine de ler <strong>${esc(subj.title)}</strong> e toque em “Concluir Leitura” para liberar o teste.`, `<button class="btn primary" data-action="tab" data-tab="teoria">Voltar para o resumo</button>`);
+    // Teste é opcional: liberado a qualquer momento, desde que o tema tenha questões
+    if (!AI_ON && !(subj.quiz && subj.quiz.length)) {
+      el.innerHTML = emptyHTML('📝', 'Sem teste para este tema', `<strong>${esc(subj.title)}</strong> ainda não tem questões. O teste é opcional: você pode finalizar o estudo direto pelo resumo.`, `<button class="btn primary" data-action="tab" data-tab="teoria">Voltar para o resumo</button>`);
       return;
     }
     if (ui.quizLoading) {
@@ -633,7 +985,7 @@
           <div><b>${p.questions.length - answeredCount}</b><span>restantes</span></div>
         </div>
         <p class="qs-keys"><kbd>A</kbd>–<kbd>D</kbd> respondem · <kbd>Enter</kbd> avança</p>
-        <button class="btn ghost sm block" data-action="reviewSummary">📖 Consultar o resumo</button>
+        ${subj.relampago ? '' : '<button class="btn ghost sm block" data-action="reviewSummary">📖 Consultar o resumo</button>'}
       </aside>
     </div>`;
   }
@@ -658,10 +1010,9 @@
       </details>`;
     }).join('');
 
-    const concludeBtn = p.concluded
-      ? `<button class="btn ghost block" disabled>❤️ Sessão de hoje concluída</button>
-         <button class="btn primary block" data-action="tab" data-tab="calendario">Ver meu calendário</button>`
-      : `<button class="btn heart block" data-action="concludeSession">❤️ Concluir Sessão de Estudos do Dia</button>`;
+    const concludeBtn = finishedToday(subj) || (subj.relampago && state.hearts[dayKey()])
+      ? `<button class="btn primary block" data-action="tab" data-tab="calendario">❤️ Ver meu calendário</button>`
+      : `<button class="btn heart block" data-action="finishStudy">✅ Finalizar estudo</button>`;
 
     return `
     <div class="result-grid">
@@ -676,13 +1027,12 @@
         </div>
         <h2>${title}</h2>
         <p class="score-line">${p.score}/${total} - ${pct}% de aproveitamento</p>
-        <p class="result-msg">${esc(p.message)}</p>
         <div class="stack-btns">
           ${concludeBtn}
           <div class="row">
             <button class="btn ghost sm" data-action="retake">↻ Refazer teste</button>
             ${subj.demo ? '' : '<button class="btn ghost sm" data-action="newQuiz">✨ Novas questões</button>'}
-            <button class="btn ghost sm" data-action="reviewSummary">📖 Rever resumo</button>
+            ${subj.relampago ? '<button class="btn ghost sm" data-action="tab" data-tab="teoria">🔥 Voltar ao plano</button>' : '<button class="btn ghost sm" data-action="reviewSummary">📖 Rever resumo</button>'}
           </div>
         </div>
       </div>
@@ -722,24 +1072,29 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  /* ---------------- Core loop: concluir sessão ---------------- */
-  function concludeSession() {
+  /* ---------------- Core loop: finalizar estudo → frase + coração ---------------- */
+  function finishStudy() {
     const subj = currentSubject();
-    const p = progressFor(subj);
-    if (!p || !p.finished || p.concluded) return;
+    if (!subj) return;
+    if (finishedToday(subj)) { toast('Este estudo já foi finalizado hoje ❤️'); return; }
     const k = dayKey();
+    const p = progressFor(subj);
+    const tested = p && p.finished && p.finishedAt && dayKey(new Date(p.finishedAt)) === k;
     const isNew = !state.hearts[k];
     if (isNew) state.hearts[k] = { sessions: [] };
-    state.hearts[k].sessions.push({ subjectId: subj.id, title: subj.title, score: p.score, total: p.questions.length, at: new Date().toISOString() });
-    p.concluded = true;
-    ui.teoriaMode = 'upload';
+    const session = { subjectId: subj.id, title: subj.title, materia: subj.materia || '', at: new Date().toISOString() };
+    if (tested) Object.assign(session, { score: p.score, total: p.questions.length });
+    state.hearts[k].sessions.push(session);
+    subj.readAt = session.at;
+    subj.finishedDay = k;
+    if (p) p.concluded = true;
     save();
     if (ui.cloud.user) {
       Cloud.pushDays([k]).catch(() => toast('Coração salvo aqui; ele vai para a nuvem quando a conexão voltar.'));
       if (ui.cloud.friends) ui.cloud.friends = null; // recarrega o ranking na próxima visita
     }
+    render();
     renderHeader(isNew);
-    renderTeste();
     celebrate(isNew);
   }
 
@@ -747,10 +1102,10 @@
     const streak = streakNow();
     $('#plusOne').textContent = isNew ? '+1 coração' : 'Coração de hoje já garantido';
     $('#plusOne').classList.toggle('already', !isNew);
-    $('#celebrateTitle').textContent = isNew ? 'Sessão do dia concluída!' : 'Sessão extra concluída!';
+    $('#celebrateTitle').textContent = isNew ? 'Estudo do dia finalizado!' : 'Mais um estudo finalizado!';
     $('#celebrateMsg').textContent = isNew
       ? pick(CELEBRATION_MSGS)
-      : 'Você já tinha conquistado o coração de hoje — essa sessão extra é puro bônus para o seu cérebro. ' + pick(CELEBRATION_MSGS);
+      : 'Você já tinha conquistado o coração de hoje — esse estudo extra é puro bônus para o seu cérebro. ' + pick(CELEBRATION_MSGS);
 
     const milestones = { 3: 'Três dias seguidos! O hábito está nascendo. 🌱', 7: 'Uma semana inteira! 🔥 Isso já é rotina de residente.', 14: 'Duas semanas sem parar! Que consistência. 🔥', 30: 'Trinta dias seguidos! Você é inspiração. 🏆' };
     let note = $('#celebrateDialog .streak-note');
@@ -791,6 +1146,10 @@
 
   function renderCalendar() {
     const el = $('#tab-calendario');
+    ui.cal = clampMonth(ui.cal || new Date());
+    const atMin = CAL_MIN && ui.cal <= CAL_MIN;
+    const atMax = CAL_MAX && ui.cal >= CAL_MAX;
+    const thisMonth = clampMonth(new Date());
     const y = ui.cal.getFullYear(), m = ui.cal.getMonth();
     const now = new Date();
     const isCurrent = y === now.getFullYear() && m === now.getMonth();
@@ -801,15 +1160,28 @@
     const elapsed = isCurrent ? now.getDate() : (ui.cal < now ? daysInMonth : 0);
     const fill = elapsed ? Math.round((mCount / elapsed) * 100) : 0;
 
+    const evs = allEvents();
     let cells = ['D', 'S', 'T', 'Q', 'Q', 'S', 'S'].map((d) => `<div class="cal-dow" aria-hidden="true">${d}</div>`).join('');
     for (let i = 0; i < firstDow; i++) cells += '<div class="cal-cell empty"></div>';
     for (let d = 1; d <= daysInMonth; d++) {
       const k = `${y}-${pad(m + 1)}-${pad(d)}`;
       const has = !!state.hearts[k];
-      const cls = [has && 'has', k === today && 'today', k > today && 'future'].filter(Boolean).join(' ');
-      cells += `<button class="cal-cell ${cls}" data-action="dayInfo" data-key="${k}" aria-label="${d} de ${ui.cal.toLocaleDateString('pt-BR', { month: 'long' })}${has ? ', estudou' : ''}">
-        <span class="n">${d}</span>${has ? '<span class="h" aria-hidden="true">❤️</span>' : ''}</button>`;
+      const dayEvs = eventsOn(k, evs);
+      const exam = dayEvs.some((e) => e.type === 'prova');
+      const off = dayEvs.some((e) => evType(e.type).cls === 'feriado');
+      const cls = [has && 'has', k === today && 'today', k > today && 'future', exam && 'ev-exam', off && 'ev-off'].filter(Boolean).join(' ');
+      const dots = Array.from(new Set(dayEvs.map((e) => evType(e.type).cls))).slice(0, 3).map((c) => `<i class="dot-${c}"></i>`).join('');
+      const evLabel = dayEvs.length ? ', ' + dayEvs.map((e) => e.title).join(', ') : '';
+      cells += `<button class="cal-cell ${cls}" data-action="dayInfo" data-key="${k}" aria-label="${d} de ${ui.cal.toLocaleDateString('pt-BR', { month: 'long' })}${has ? ', estudou' : ''}${esc(evLabel)}">
+        <span class="n">${d}</span>${has ? '<span class="h" aria-hidden="true">❤️</span>' : ''}${dots ? `<span class="ev-dots" aria-hidden="true">${dots}</span>` : ''}</button>`;
     }
+
+    // Próximas datas (60 dias)
+    const limit = new Date(); limit.setDate(limit.getDate() + 60);
+    const upcoming = evs.filter((e) => e.end >= today && e.date <= dayKey(limit)).slice(0, 8);
+    const upcomingHTML = upcoming.length
+      ? `<ul class="ev-list">${upcoming.map((e) => evItemHTML(e, true)).join('')}</ul>`
+      : `<p class="muted">Nada marcado para os próximos 60 dias. Toque num dia do calendário ou em “Adicionar” para registrar provas, trabalhos e lembretes.</p>`;
 
     const prefix = `${y}-${pad(m + 1)}`;
     const sessions = Object.keys(state.hearts).filter((k) => k.startsWith(prefix)).sort().reverse()
@@ -817,14 +1189,15 @@
     const sessionsHTML = sessions.length
       ? `<ul class="sessions">${sessions.map((s) => `<li class="session-item">
           <span class="s-date">${keyToDate(s.k).getDate()}<small>${keyToDate(s.k).toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '')}</small></span>
-          <span><span class="s-title">${esc(s.title)}</span><br><span class="s-sub">Teste: ${s.score}/${s.total} · ${Math.round((s.score / s.total) * 100)}%</span></span>
+          <span><span class="s-title">${esc(s.title)}</span><br><span class="s-sub">${s.total ? `Teste: ${s.score}/${s.total} · ${Math.round((s.score / s.total) * 100)}%` : `${s.materia ? esc(s.materia) + ' · ' : ''}leitura finalizada`}</span></span>
         </li>`).join('')}</ul>`
       : `<p class="muted">Nenhuma sessão neste mês ainda. O primeiro coração está a uma leitura de distância. ❤️</p>`;
 
     el.innerHTML = `
       <section class="hero">
-        <p class="eyebrow">Ofensiva de corações</p>
+        <p class="eyebrow">Ofensiva de corações${FAC.inicio ? ' · 1º semestre de 2027' : ''}</p>
         <h1>Sua constância, dia a dia</h1>
+        ${FAC.inicio ? '<p class="lede">O calendário mostra de janeiro a junho de 2027, o período do calendário oficial da faculdade.</p>' : ''}
       </section>
 
     <div class="cal-layout">
@@ -839,15 +1212,27 @@
         <div class="cal-head">
           <h2>${ui.cal.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' }).replace(/^./, (c) => c.toUpperCase())}</h2>
           <div class="cal-nav">
-            <button class="icon-btn" data-action="calPrev" aria-label="Mês anterior">‹</button>
-            <button class="icon-btn" data-action="calNext" aria-label="Próximo mês" ${isCurrent ? 'disabled' : ''}>›</button>
+            <button class="icon-btn" data-action="calPrev" aria-label="Mês anterior" ${atMin ? 'disabled' : ''}>‹</button>
+            ${ui.cal.getTime() === thisMonth.getTime() ? '' : '<button class="btn ghost sm" data-action="calToday">Hoje</button>'}
+            <button class="icon-btn" data-action="calNext" aria-label="Próximo mês" ${atMax ? 'disabled' : ''}>›</button>
           </div>
         </div>
         <div class="cal-grid">${cells}</div>
+        <div class="cal-legend" aria-hidden="true">
+          <span><i class="dot-prova"></i>Prova</span><span><i class="dot-trabalho"></i>Trabalho</span>
+          <span><i class="dot-seminario"></i>Seminário</span><span><i class="dot-lembrete"></i>Lembrete</span>
+          <span><i class="dot-feriado"></i>Feriado</span><span><i class="dot-evento"></i>Faculdade</span>
+        </div>
         ${elapsed ? `<div class="month-bar">
           <div class="mb-top"><span>${mCount} de ${elapsed} dias ${isCurrent ? 'até hoje' : 'do mês'}</span><span>${fill}%</span></div>
           <div class="progress"><span style="width:${fill}%"></span></div>
         </div>` : ''}
+      </div>
+
+      <div class="area-upcoming">
+        <div class="section-title"><h2>Próximas datas</h2><button class="btn ghost sm" data-action="addEvent">+ Adicionar</button></div>
+        ${upcomingHTML}
+        ${FAC.eventos && FAC.eventos.length ? `<p class="note">🏛️ Calendário da faculdade${FAC.nome ? ` (${esc(FAC.nome)})` : ''} já incluído${FAC.fonte ? `. ${esc(FAC.fonte)}` : ''}.</p>` : ''}
       </div>
 
       <div class="area-sessions">
@@ -857,20 +1242,97 @@
     </div>`;
   }
 
+  function evItemHTML(e, withDate) {
+    const t = evType(e.type);
+    const range = e.end > e.date ? `${shortDate(e.date)} a ${shortDate(e.end)}` : '';
+    const sub = [t.label, e.materia, e.time, withDate ? '' : range, e.fixed ? '🏛️ Faculdade' : ''].filter(Boolean).map(esc).join(' · ');
+    const today = dayKey();
+    const when = e.date <= today && e.end >= today && e.end > e.date ? 'agora' : whenLabel(e.date);
+    return `<li class="ev-item ev-${t.cls}">
+      ${withDate
+        ? `<span class="ev-date"><b>${keyToDate(e.date).getDate()}</b><small>${keyToDate(e.date).toLocaleDateString('pt-BR', { month: 'short' }).replace('.', '')}</small></span>`
+        : `<span class="ev-ico" aria-hidden="true">${t.icon}</span>`}
+      <span class="ev-main">
+        <span class="ev-title">${withDate ? t.icon + ' ' : ''}${esc(e.title)}</span>
+        <span class="ev-sub">${withDate ? `<span class="ev-when ${e.type === 'prova' && daysBetween(today, e.date) <= INTENSIVE_DAYS ? 'hot' : ''}">${when}</span>` : ''}${sub}${withDate && range ? ` · ${range}` : ''}</span>
+        ${e.notes ? `<span class="ev-notes">${esc(e.notes)}</span>` : ''}
+      </span>
+      ${e.fixed ? '' : `<button type="button" class="icon-btn ev-edit" data-action="editEvent" data-id="${esc(e.id)}" aria-label="Editar ${esc(e.title)}">✏️</button>`}
+    </li>`;
+  }
+
   function dayInfo(k) {
     const entry = state.hearts[k];
     const today = dayKey();
-    if (!entry) {
-      if (k === today) toast('Hoje ainda está esperando o seu coração ❤️ — leitura + teste e ele é seu.');
-      else if (k < today) toast('Sem sessão nesse dia. Tudo bem: o que importa é voltar.');
-      return;
-    }
-    $('#dayTitle').textContent = keyToDate(k).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
-    $('#dayBody').innerHTML = `<ul class="sessions">${entry.sessions.map((s) => `<li class="session-item">
-      <span class="s-date">❤️</span>
-      <span><span class="s-title">${esc(s.title)}</span><br><span class="s-sub">Teste: ${s.score}/${s.total} · concluído às ${new Date(s.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></span>
-    </li>`).join('')}</ul>`;
-    $('#dayDialog').showModal();
+    const evs = eventsOn(k);
+    $('#dayTitle').textContent = keyToDate(k).toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' }).replace(/^./, (c) => c.toUpperCase());
+    const hearts = entry
+      ? `<ul class="sessions">${entry.sessions.map((s) => `<li class="session-item">
+          <span class="s-date">❤️</span>
+          <span><span class="s-title">${esc(s.title)}</span><br><span class="s-sub">${s.total ? `Teste: ${s.score}/${s.total} · ` : ''}finalizado às ${new Date(s.at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span></span>
+        </li>`).join('')}</ul>`
+      : k === today ? '<p class="muted">Hoje ainda está esperando o seu coração ❤️ — leitura + teste e ele é seu.</p>'
+        : k < today ? '<p class="muted">Sem sessão de estudo nesse dia.</p>' : '';
+    $('#dayBody').innerHTML = `
+      ${evs.length ? `<ul class="ev-list">${evs.map((e) => evItemHTML(e, false)).join('')}</ul>` : (k > today ? '<p class="muted">Nada marcado nesse dia.</p>' : '')}
+      ${hearts}
+      <button type="button" class="btn primary block day-add" data-action="addEvent" data-date="${k}">+ Adicionar prova, trabalho ou lembrete</button>`;
+    if (!$('#dayDialog').open) $('#dayDialog').showModal();
+  }
+
+  /* ---------------- Adicionar / editar datas ---------------- */
+  const EV_PLACEHOLDERS = { prova: 'Ex.: P1 de Farmacologia', trabalho: 'Ex.: Entrega do relatório de Microbiologia', seminario: 'Ex.: Seminário de Imunologia', lembrete: 'Ex.: Revisar Parasitologia' };
+
+  function openEventForm(id, date) {
+    const ev = id ? state.events.find((e) => e.id === id) : null;
+    ui.editingEvent = ev ? ev.id : null;
+    const type = ev ? ev.type : 'prova';
+    $('#eventTitle').textContent = ev ? 'Editar data' : 'Nova data';
+    document.querySelectorAll('input[name="evType"]').forEach((r) => { r.checked = r.value === type; });
+    $('#evTitle').value = ev ? ev.title : '';
+    $('#evTitle').placeholder = EV_PLACEHOLDERS[type] || '';
+    $('#evMateria').value = ev ? ev.materia || '' : '';
+    const fallback = inCalRange(dayKey()) ? dayKey() : `${FAC.inicio}-01`;
+    $('#evDate').value = ev ? ev.date : (date && inCalRange(date) ? date : fallback);
+    if (FAC.inicio) $('#evDate').min = `${FAC.inicio}-01`;
+    if (CAL_MAX) $('#evDate').max = dayKey(new Date(CAL_MAX.getFullYear(), CAL_MAX.getMonth() + 1, 0));
+    $('#evTime').value = ev ? ev.time || '' : '';
+    $('#evNotes').value = ev ? ev.notes || '' : '';
+    $('#evDelete').hidden = !ev;
+    $('#evError').hidden = true;
+    if ($('#dayDialog').open) $('#dayDialog').close();
+    $('#eventDialog').showModal();
+    setTimeout(() => $('#evTitle').focus(), 50);
+  }
+
+  function saveEvent() {
+    const type = document.querySelector('input[name="evType"]:checked')?.value || 'lembrete';
+    const title = $('#evTitle').value.trim();
+    const date = $('#evDate').value;
+    const err = !title ? 'Dê um título, por exemplo “P1 de Farmacologia”.'
+      : !/^\d{4}-\d{2}-\d{2}$/.test(date) ? 'Escolha a data.'
+        : !inCalRange(date) ? 'Escolha uma data entre janeiro e junho de 2027 (período do calendário).' : '';
+    if (err) { const p = $('#evError'); p.textContent = err; p.hidden = false; return; }
+    const data = { type, title, date, time: $('#evTime').value, materia: $('#evMateria').value.trim(), notes: $('#evNotes').value.trim() };
+    const ev = ui.editingEvent && state.events.find((e) => e.id === ui.editingEvent);
+    if (ev) Object.assign(ev, data);
+    else state.events.push({ id: uid(), ...data });
+    save();
+    $('#eventDialog').close();
+    ui.cal = new Date(keyToDate(date).getFullYear(), keyToDate(date).getMonth(), 1);
+    render();
+    const n = daysBetween(dayKey(), date);
+    toast(type === 'prova' && n >= 0 && n <= INTENSIVE_DAYS ? '🔥 Prova chegando: modo intensivo ligado!' : `${evType(type).icon} ${ev ? 'Data atualizada' : 'Data salva'} · ${whenLabel(date)}`);
+  }
+
+  function deleteEvent() {
+    const ev = state.events.find((e) => e.id === ui.editingEvent);
+    if (!ev || !confirm(`Apagar “${ev.title}” do seu calendário?`)) return;
+    state.events = state.events.filter((e) => e.id !== ev.id);
+    save();
+    $('#eventDialog').close();
+    render();
+    toast('Data apagada.');
   }
 
   /* =========================================================
@@ -1436,7 +1898,21 @@
     generate,
     loadDemo: () => createDemoSubject(false),
     removeFile: (el) => { ui.files.splice(Number(el.dataset.i), 1); renderFileList(); },
-    newMaterial: () => { ui.teoriaMode = 'upload'; renderTeoria(); updateReadBar(); window.scrollTo(0, 0); },
+    newMaterial: () => {
+      const s = currentSubject();
+      if (s && s.library) ui.libDisc = s.id.slice(4).split('/')[0]; // volta para a disciplina do tema
+      ui.teoriaMode = 'upload'; switchTab('teoria'); updateReadBar(); window.scrollTo(0, 0);
+    },
+    openDisc: (el) => { ui.libDisc = el.dataset.id; renderTeoria(); window.scrollTo(0, 0); },
+    libHome: () => { ui.libDisc = null; renderTeoria(); window.scrollTo(0, 0); },
+    openTema: (el) => openTema(el.dataset.d, el.dataset.t),
+    finishStudy,
+    takeTest: () => {
+      const s = currentSubject();
+      if (s) { s.openedDay = s.openedDay || dayKey(); save(); }
+      switchTab('teste');
+      ensureQuiz();
+    },
     openSubject: (el) => {
       state.currentSubjectId = el.dataset.id; save();
       ui.teoriaMode = 'reading'; ui.quizError = null;
@@ -1454,15 +1930,25 @@
     answer: (el) => answer(Number(el.dataset.i)),
     nextQuestion,
     retryQuiz: () => { ui.quizError = null; ensureQuiz(); },
-    retake: () => { const s = currentSubject(); if (s && s.quiz) { startQuiz(s); renderTeste(); window.scrollTo(0, 0); } },
+    retake: () => { const s = currentSubject(); if (s && s.quiz) { startQuiz(s, true); renderTeste(); window.scrollTo(0, 0); } },
     newQuiz: () => { ui.quizError = null; ensureQuiz(true); },
     reviewSummary: () => { ui.teoriaMode = 'reading'; switchTab('teoria'); },
-    concludeSession,
+    concludeSession: finishStudy,
     closeCelebrate: () => $('#celebrateDialog').close(),
-    celebrateToCalendar: () => { $('#celebrateDialog').close(); ui.cal = new Date(new Date().getFullYear(), new Date().getMonth(), 1); switchTab('calendario'); },
-    calPrev: () => { ui.cal = new Date(ui.cal.getFullYear(), ui.cal.getMonth() - 1, 1); renderCalendar(); },
-    calNext: () => { ui.cal = new Date(ui.cal.getFullYear(), ui.cal.getMonth() + 1, 1); renderCalendar(); },
+    celebrateToCalendar: () => { $('#celebrateDialog').close(); ui.cal = clampMonth(new Date()); switchTab('calendario'); },
+    calPrev: () => { ui.cal = clampMonth(new Date(ui.cal.getFullYear(), ui.cal.getMonth() - 1, 1)); renderCalendar(); },
+    calNext: () => { ui.cal = clampMonth(new Date(ui.cal.getFullYear(), ui.cal.getMonth() + 1, 1)); renderCalendar(); },
     dayInfo: (el) => dayInfo(el.dataset.key),
+    calToday: () => { ui.cal = clampMonth(new Date()); renderCalendar(); },
+    addEvent: (el) => openEventForm(null, el.dataset.date),
+    editEvent: (el) => openEventForm(el.dataset.id),
+    deleteEvent,
+    relampago: (el) => startRelampago(el.dataset.materia),
+    showPlan: () => {
+      ui.teoriaMode = 'upload';
+      switchTab('teoria');
+      setTimeout(() => $('#intensivePlan')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    },
     // Contas e amigos
     openAccount: (el) => openAccount(el.dataset.mode),
     closeDialog: (el) => $('#' + el.dataset.id).close(),
@@ -1492,6 +1978,7 @@
     if (f.id === 'authForm') { e.preventDefault(); submitAuth(f); }
     else if (f.id === 'pwForm') { e.preventDefault(); submitNewPassword(f); }
     else if (f.id === 'searchForm') { e.preventDefault(); doSearch(f); }
+    else if (f.id === 'eventForm') { e.preventDefault(); saveEvent(); }
   });
 
   document.addEventListener('click', (e) => {
@@ -1504,11 +1991,13 @@
   document.addEventListener('input', (e) => {
     if (e.target.id === 'notes') { ui.notes = e.target.value; updateGenBtn(); }
     else if (e.target.id === 'titleInput') ui.title = e.target.value;
+    else if (e.target.id === 'materiaInput') ui.materia = e.target.value;
   });
 
   document.addEventListener('change', (e) => {
     if (e.target.id === 'fileInput') { addFiles(e.target.files); e.target.value = ''; }
     else if (e.target.name === 'provider') syncKeyFields();
+    else if (e.target.name === 'evType') $('#evTitle').placeholder = EV_PLACEHOLDERS[e.target.value] || '';
     else if (e.target.id === 'publicToggle') {
       const on = e.target.checked;
       Cloud.updateProfile({ is_public: on })

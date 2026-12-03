@@ -17,5 +17,8 @@ window.PULSO_CONFIG = {
   requireLogin: true,
   // true = o cadastro também exige código de convite. Para ligar, mude aqui E
   // reative a checagem no gatilho handle_new_user (veja o README).
-  requireInvite: false
+  requireInvite: false,
+  // true = religa a geração de resumos com IA (envio de PDF/áudio + chave de API
+  // em ⚙️). Desligado: o aluno estuda só pela Biblioteca de resumos prontos.
+  ia: false
 };

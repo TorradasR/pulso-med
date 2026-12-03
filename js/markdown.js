@@ -25,13 +25,29 @@ window.renderMarkdown = (function () {
     const flushQuote = () => {
       if (quote.length) { out.push('<blockquote><p>' + quote.map(inline).join('<br>') + '</p></blockquote>'); quote = []; }
     };
-    const flushAll = () => { flushPara(); flushList(); flushQuote(); };
+    let table = [];
+    const cellsOf = (l) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
+    const flushTable = () => {
+      if (!table.length) return;
+      const rows = table.filter((l) => !/^\s*\|?\s*:?-{2,}/.test(l));
+      const [head, ...body] = rows.map(cellsOf);
+      table = [];
+      if (!head) return;
+      out.push('<div class="table-wrap"><table><thead><tr>' + head.map((c) => `<th>${inline(c)}</th>`).join('') + '</tr></thead><tbody>'
+        + body.map((r) => '<tr>' + r.map((c) => `<td>${inline(c)}</td>`).join('') + '</tr>').join('') + '</tbody></table></div>');
+      table = [];
+    };
+    const flushAll = () => { flushPara(); flushList(); flushQuote(); flushTable(); };
 
     for (const raw of lines) {
       const line = raw.replace(/\s+$/, '');
       let m;
 
       if (!line.trim()) { flushAll(); continue; }
+
+      // Tabela: linhas começando com "|"
+      if (/^\s*\|.*\|\s*$/.test(line)) { flushPara(); flushList(); flushQuote(); table.push(line); continue; }
+      flushTable();
 
       if ((m = line.match(/^(#{1,4})\s+(.*)$/))) {
         flushAll();

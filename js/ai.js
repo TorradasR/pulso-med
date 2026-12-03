@@ -5,7 +5,9 @@ window.AI = (function () {
   'use strict';
 
   // Se um padrão sair do ar, o app descobre outro sozinho (ver "Escolha automática de modelo")
+  const QUIZ_BANK = 20;  // um pedido gera 20 questões: dá dois testes de 10 sem gastar outro pedido
   const DEFAULT_MODELS = { gemini: 'gemini-flash-latest', openai: 'gpt-4.1-mini' };
+  const QUIZ_MODELS = { gemini: 'gemini-flash-lite-latest', openai: 'gpt-4.1-mini' };
   const LIBS = {
     pdfjs: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js',
     pdfWorker: 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js',
@@ -42,12 +44,12 @@ REGRAS
 - Seja fiel ao material. Se algo essencial estiver faltando ou confuso, complete com conhecimento médico consolidado e marque com "(complemento)".
 - Nunca invente dados, doses ou valores de referência duvidosos.
 - Ignore ruídos de transcrição (piadas, avisos de sala, chamadas).
-- Tamanho: entre 600 e 1200 palavras. Vá direto ao ponto: sem introdução nem conclusão genéricas.
+- Tamanho: entre 1500 e 2500 palavras. Cubra TODOS os tópicos do material com profundidade: mecanismos (o porquê de cada coisa), valores de referência, classificações e correlação clínica ("na prática, isso aparece quando…"). Sem introdução nem conclusão genéricas: o espaço é para conteúdo.
 - Responda SOMENTE com o Markdown do resumo.`;
 
   const QUIZ_SYSTEM = `Você é um elaborador de provas de medicina e residência médica.
 
-Com base EXCLUSIVAMENTE no resumo fornecido, crie um simulado de exatamente 10 questões de múltipla escolha.
+Com base EXCLUSIVAMENTE no resumo fornecido, crie um banco de exatamente ${QUIZ_BANK} questões de múltipla escolha.
 
 REGRAS
 - Cada questão tem exatamente 4 alternativas e apenas uma correta.
@@ -486,38 +488,57 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
 
   function readModelCache() { try { return JSON.parse(localStorage.getItem(MODEL_CACHE)) || {}; } catch (_) { return {}; } }
 
-  function resolveModel(settings) {
-    const wanted = DEFAULT_MODELS[settings.provider];
-    const cached = readModelCache()[settings.provider];
+  /* Resumo e prova usam modelos diferentes: no plano grátis do Gemini cada modelo
+     tem a sua própria cota diária, então a prova não gasta a cota do resumo. */
+  const wantedFor = (settings, purpose) => (purpose === 'quiz' ? QUIZ_MODELS : DEFAULT_MODELS)[settings.provider];
+  const cacheKey = (settings, purpose) => `${settings.provider}:${purpose}`;
+
+  function resolveModel(settings, purpose) {
+    const wanted = wantedFor(settings, purpose);
+    const cached = readModelCache()[cacheKey(settings, purpose)];
     return cached && cached.for === wanted ? cached.use : wanted;
   }
 
-  function rememberModel(settings, wanted, use) {
+  function rememberModel(settings, purpose, use) {
     const c = readModelCache();
-    c[settings.provider] = { for: wanted, use, at: new Date().toISOString() };
+    c[cacheKey(settings, purpose)] = { for: wantedFor(settings, purpose), use, at: new Date().toISOString() };
     try { localStorage.setItem(MODEL_CACHE, JSON.stringify(c)); } catch (_) { /* ignora */ }
+  }
+
+  /* Modelos cuja cota grátis acabou: o app pula direto para outro em vez de gastar pedidos */
+  const QUOTA_KEY = 'pulso.quota';
+  function readQuota() { try { return JSON.parse(localStorage.getItem(QUOTA_KEY)) || {}; } catch (_) { return {}; } }
+  function isExhausted(model) { return (readQuota()[model] || 0) > Date.now(); }
+  function markExhausted(model, raw) {
+    const q = readQuota();
+    const retry = parseFloat((String(raw).match(/retry in ([\d.]+)\s*s/i) || [])[1]);
+    const daily = /per.?day|daily/i.test(raw);
+    q[model] = Date.now() + (daily || !retry ? 60 * 60 * 1000 : Math.max(retry, 20) * 1000);
+    for (const k of Object.keys(q)) if (q[k] < Date.now()) delete q[k];
+    try { localStorage.setItem(QUOTA_KEY, JSON.stringify(q)); } catch (_) { /* ignora */ }
   }
 
   const versionOf = (name) => parseFloat((String(name).match(/(\d+(?:\.\d+)?)/) || [])[1] || 0);
 
-  /** Escolhe o melhor modelo Gemini "flash" de texto entre os disponíveis. */
-  function pickGemini(names) {
+  /** Modelos Gemini "flash" de texto, do melhor para o pior para a tarefa. */
+  function rankGemini(names, purpose) {
     const notText = /(image|tts|audio|native|live|embed|vision|robotics|computer|learnlm|gemma|aqa|veo|imagen|nano)/i;
     const flash = names.filter((n) => /^gemini-/i.test(n) && /flash/i.test(n) && !notText.test(n));
     const score = (n) => {
       let s = versionOf(n) * 100;
       if (/latest/i.test(n)) s -= 30;                 // apelidos mudam sozinhos: preferir nome fixo
       if (/preview|exp/i.test(n)) s -= 60;           // prefere versões estáveis
-      if (/lite/i.test(n)) s -= 8;                   // flash normal resume melhor que o lite
+      if (/lite/i.test(n)) s += purpose === 'quiz' ? 40 : -8; // prova: lite (rápido, outra cota); resumo: flash normal
       if (/-\d{2}-\d{4}$|-\d{3}$/.test(n)) s -= 2;   // prefere o nome curto ao datado
       return s;
     };
     flash.sort((a, b) => score(b) - score(a));
-    return flash[0] || names.find((n) => /^gemini-/i.test(n) && !notText.test(n)) || null;
+    if (!flash.length) { const any = names.find((n) => /^gemini-/i.test(n) && !notText.test(n)); return any ? [any] : []; }
+    return flash;
   }
 
-  /** Escolhe o melhor modelo de chat OpenAI barato entre os disponíveis. */
-  function pickOpenAI(ids) {
+  /** Modelos de chat OpenAI baratos, do melhor para o pior. */
+  function rankOpenAI(ids) {
     const chat = ids.filter((n) => /^gpt-\d/i.test(n) && !/(audio|realtime|search|transcribe|tts|image|instruct|codex|nano)/i.test(n));
     const score = (n) => {
       let s = versionOf(n) * 100;
@@ -526,7 +547,7 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
       return s;
     };
     chat.sort((a, b) => score(b) - score(a));
-    return chat[0] || null;
+    return chat;
   }
 
   /** Lista os modelos que a chave pode usar (nomes limpos). */
@@ -541,10 +562,11 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     return (j.data || []).map((m) => m.id);
   }
 
-  /** Melhor modelo disponível, pulando os da lista `avoid`. */
-  async function discoverModel(settings, avoid = []) {
-    const names = (await listModels(settings)).filter((n) => !avoid.includes(n));
-    return settings.provider === 'gemini' ? pickGemini(names) : pickOpenAI(names);
+  /** Próximo modelo a tentar, pulando os já tentados e os sem cota. */
+  async function nextModel(settings, purpose, avoid, cache) {
+    if (!cache.list) cache.list = await listModels(settings).catch(() => []);
+    const ranked = settings.provider === 'gemini' ? rankGemini(cache.list, purpose) : rankOpenAI(cache.list);
+    return ranked.find((n) => !avoid.includes(n) && !isExhausted(n)) || null;
   }
 
   const isBusy = (e) => e && (e.status >= 500 || e.status === 429 && /overload|unavailable|try again|high demand/i.test(e.raw || ''));
@@ -566,35 +588,45 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     }
   }
 
+  // Erro de cota de um modelo do Gemini (não é falta de crédito da conta, que vale para todos)
+  const isModelQuota = (settings, e) => settings.provider === 'gemini' && e && e.status === 429 && !isBusy(e);
+
   async function call(opts) {
     const { settings } = opts;
+    const purpose = opts.purpose || 'summary';
     const fn = settings.provider === 'gemini' ? callGemini : settings.provider === 'openai' ? callOpenAI : null;
     if (!fn) throw new Error('Nenhum provedor de IA configurado.');
-    const wanted = DEFAULT_MODELS[settings.provider];
-    const model = resolveModel(settings);
-    try {
-      return await withRetry(fn, opts, model);
-    } catch (e) {
-      if (e.modelMissing) {
-        const alt = await discoverModel(settings, [model]).catch(() => null);
-        if (!alt) throw new Error('Não encontrei um modelo de IA disponível para a sua chave. Confira a chave em ⚙️.');
-        console.info(`[Pulso] Modelo "${model}" indisponível; usando "${alt}".`);
-        const out = await withRetry(fn, opts, alt);
-        rememberModel(settings, wanted, alt);
-        return out;
-      }
-      if (isBusy(e)) {
-        // Continua sobrecarregado: tenta um modelo diferente só desta vez
-        const alt = await discoverModel(settings, [model, wanted]).catch(() => null);
-        if (alt) {
-          console.info(`[Pulso] "${model}" sobrecarregado; tentando "${alt}".`);
-          busyNote('A IA está ocupada, tentando outro modelo…');
-          try { return await withRetry(fn, opts, alt); } catch (e2) { if (!isBusy(e2)) throw e2; }
-        }
-        throw new Error('Os servidores da IA estão sobrecarregados agora (acontece em horários de pico, principalmente no plano grátis). Espere 1 ou 2 minutos e tente de novo.');
-      }
-      throw e;
+    const cache = {};
+    const tried = [];
+    let model = resolveModel(settings, purpose);
+    if (settings.provider === 'gemini' && isExhausted(model)) {
+      model = (await nextModel(settings, purpose, [], cache)) || model; // cota acabou há pouco: nem tenta
     }
+    let lastErr = null;
+    for (let attempt = 0; attempt < 4 && model; attempt++) {
+      try {
+        const out = await withRetry(fn, opts, model);
+        if (model !== wantedFor(settings, purpose) && lastErr && lastErr.modelMissing) rememberModel(settings, purpose, model);
+        return out;
+      } catch (e) {
+        tried.push(model);
+        lastErr = e;
+        let why;
+        if (e.modelMissing) why = 'indisponível';
+        else if (isModelQuota(settings, e)) { markExhausted(model, e.raw); why = 'sem cota grátis'; }
+        else if (isBusy(e)) { if (attempt > 0) break; why = 'sobrecarregado'; }
+        else throw e;
+        const alt = await nextModel(settings, purpose, tried, cache);
+        if (!alt) break;
+        console.info(`[Pulso] "${model}" ${why}; tentando "${alt}".`);
+        busyNote(why === 'sem cota grátis' ? 'A cota desse modelo acabou, usando outro…' : 'A IA está ocupada, tentando outro modelo…');
+        model = alt;
+      }
+    }
+    if (lastErr && lastErr.modelMissing) throw new Error('Não encontrei um modelo de IA disponível para a sua chave. Confira a chave em ⚙️.');
+    if (isBusy(lastErr)) throw new Error('Os servidores da IA estão sobrecarregados agora (acontece em horários de pico, principalmente no plano grátis). Espere 1 ou 2 minutos e tente de novo.');
+    if (isModelQuota(settings, lastErr)) throw new Error('A cota grátis do Gemini acabou em todos os modelos disponíveis para a sua chave. Ela volta sozinha (a diária renova de madrugada, no horário do Brasil).');
+    throw lastErr || new Error('Não consegui falar com a IA.');
   }
 
   /* ---------------- Tarefas de alto nível ---------------- */
@@ -635,25 +667,28 @@ ${material.text || '(o conteúdo está no(s) arquivo(s) anexado(s))'}`;
     })).filter((q) => q.enunciado && q.alternativas.length === 4 && q.correta >= 0 && q.correta <= 3);
   }
 
-  async function generateQuiz(subject, settings) {
-    const text = `Matéria: ${subject.title}\n\nRESUMO ESTUDADO:\n${subject.summary}`;
+  /**
+   * Gera um banco de questões (até QUIZ_BANK) a partir do resumo.
+   * `seen` = enunciados já usados, para o banco novo não repetir.
+   */
+  async function generateQuiz(subject, settings, seen = []) {
+    let text = `Matéria: ${subject.title}\n\nRESUMO ESTUDADO:\n${subject.summary}`;
+    if (seen.length) text += `\n\nQUESTÕES QUE O ESTUDANTE JÁ FEZ (não repita, cubra outros pontos ou outros ângulos):\n${seen.slice(-40).map((s) => '- ' + s.slice(0, 120)).join('\n')}`;
     let lastErr;
     for (let attempt = 0; attempt < 2; attempt++) {
+      // Erro da IA (cota, chave, conexão) sobe direto: repetir só gastaria outro pedido
+      const raw = await call({ system: QUIZ_SYSTEM, text, json: true, settings, purpose: 'quiz' });
       try {
-        const raw = await call({ system: QUIZ_SYSTEM, text, json: true, settings });
         const qs = normalizeQuiz(parseJsonLoose(raw));
-        if (qs.length >= 10) return qs.slice(0, 10);
+        if (qs.length >= 10) return qs.slice(0, QUIZ_BANK);
         lastErr = new Error(`A IA gerou só ${qs.length} questões válidas.`);
-      } catch (e) {
-        lastErr = e;
-        if (/Chave|limite|Modelo não|conexão/i.test(e.message)) break; // erros que repetir não resolve
-      }
+      } catch (e) { lastErr = e; }
     }
     throw lastErr;
   }
 
   return {
-    DEFAULT_MODELS, kindOf, prepareMaterial, generateSummary, generateQuiz,
+    DEFAULT_MODELS, QUIZ_MODELS, kindOf, prepareMaterial, generateSummary, generateQuiz,
     get lastReport() { return lastReport; }
   };
 })();

@@ -39,11 +39,12 @@
   </header>
 
   <main id="main" class="container">
+    <div class="intensive-bar" id="intensiveBar" hidden></div>
     <section id="tab-teoria" class="tab" data-tab="teoria" aria-label="Teoria"></section>
     <section id="tab-teste" class="tab" data-tab="teste" aria-label="Teste" hidden></section>
     <section id="tab-calendario" class="tab" data-tab="calendario" aria-label="Calendário" hidden></section>
     <section id="tab-amigos" class="tab" data-tab="amigos" aria-label="Amigos" hidden></section>
-    <p class="disclaimer">Conteúdo gerado por IA para apoio ao estudo. Confira sempre com a bibliografia da sua faculdade.</p>
+    <p class="disclaimer">Resumos produzidos com apoio de IA para ajudar no estudo. Confira sempre com a bibliografia da sua faculdade.</p>
   </main>
 
   <!-- Navegação inferior -->
@@ -84,7 +85,7 @@
         <button class="icon-btn" value="cancel" aria-label="Fechar">✕</button>
       </div>
 
-      <fieldset class="providers">
+      <fieldset class="providers ai-only">
         <legend>Motor de IA</legend>
         <label class="provider">
           <input type="radio" name="provider" value="demo" />
@@ -100,7 +101,9 @@
         </label>
       </fieldset>
 
-      <div id="keyFields">
+      <p class="note no-ai-only">Por enquanto os resumos vêm prontos da Biblioteca, sem precisar de chave de IA.</p>
+
+      <div id="keyFields" class="ai-only">
         <label class="field">
           <span>Chave de API</span>
           <div class="key-row">
@@ -111,7 +114,7 @@
         <p class="note">🔒 A chave fica salva só neste navegador (LocalStorage) e é enviada apenas para o provedor escolhido. O modelo de IA é escolhido automaticamente.</p>
       </div>
 
-      <div class="sheet-actions">
+      <div class="sheet-actions ai-only">
         <button type="button" class="btn primary block" data-action="saveSettings">Salvar</button>
       </div>
 
@@ -131,7 +134,7 @@
     <div class="celebrate-body">
       <div class="big-heart" aria-hidden="true">❤️</div>
       <p class="plus-one" id="plusOne">+1 coração</p>
-      <h2 id="celebrateTitle">Sessão concluída!</h2>
+      <h2 id="celebrateTitle">Estudo finalizado!</h2>
       <p class="celebrate-msg" id="celebrateMsg"></p>
       <div class="celebrate-stats" id="celebrateStats"></div>
       <div class="celebrate-actions">
@@ -151,6 +154,45 @@
       <div id="dayBody"></div>
     </form>
   </dialog>
+
+  <!-- Adicionar/editar data (prova, trabalho…) -->
+  <dialog id="eventDialog" class="sheet" aria-labelledby="eventTitle">
+    <form class="sheet-body" id="eventForm" novalidate>
+      <div class="sheet-head">
+        <h2 id="eventTitle">Nova data</h2>
+        <button type="button" class="icon-btn" data-action="closeDialog" data-id="eventDialog" aria-label="Fechar">✕</button>
+      </div>
+      <fieldset class="ev-types">
+        <legend class="sr-only">Tipo</legend>
+        <label><input type="radio" name="evType" value="prova" checked /><span>📝 Prova</span></label>
+        <label><input type="radio" name="evType" value="trabalho" /><span>📚 Trabalho</span></label>
+        <label><input type="radio" name="evType" value="seminario" /><span>🎤 Seminário</span></label>
+        <label><input type="radio" name="evType" value="lembrete" /><span>📌 Lembrete</span></label>
+      </fieldset>
+      <label class="field">
+        <span>Título</span>
+        <input type="text" id="evTitle" maxlength="80" placeholder="Ex.: P1 de Farmacologia" required />
+      </label>
+      <label class="field">
+        <span>Matéria <small>(liga a prova aos seus resumos)</small></span>
+        <input type="text" id="evMateria" maxlength="60" list="materiasList" placeholder="Ex.: Farmacologia" autocomplete="off" />
+      </label>
+      <div class="ev-row">
+        <label class="field"><span>Data</span><input type="date" id="evDate" required /></label>
+        <label class="field"><span>Horário <small>(opcional)</small></span><input type="time" id="evTime" /></label>
+      </div>
+      <label class="field">
+        <span>Anotações <small>(opcional)</small></span>
+        <textarea id="evNotes" rows="3" maxlength="500" placeholder="Conteúdo que cai, sala, o que levar…"></textarea>
+      </label>
+      <p class="form-error" id="evError" hidden></p>
+      <div class="sheet-actions ev-actions">
+        <button type="button" class="btn danger-btn sm" data-action="deleteEvent" id="evDelete" hidden>Apagar</button>
+        <button type="submit" class="btn primary">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+  <datalist id="materiasList"></datalist>
 
   <!-- Conta -->
   <dialog id="accountDialog" class="sheet" aria-labelledby="accountTitle">
@@ -192,6 +234,8 @@
   <script src="js/demo-content.js"></script>
   <script src="js/markdown.js"></script>
   <script src="js/ai.js"></script>
+  <script src="js/faculdade.js"></script>
+  <script src="conteudo/biblioteca.js"></script>
   <script src="js/config.js"></script>
   <script src="js/cloud.js"></script>
   <script src="js/app.js"></script>
