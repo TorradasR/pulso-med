@@ -50,7 +50,9 @@ Com as contas ligadas, cada pessoa pode:
 - **seguir colegas** pelo @usuário e ver o **ranking da turma** (no mês, por sequência ou total);
 - deixar o perfil **visível para a turma ou privado**.
 
-**Modo só para convidados (padrão, `inviteOnly: true` em `js/config.js`):** com as contas ligadas, quem abre o link sem conta vê só a tela de entrada; para se cadastrar é preciso um **código de convite**, conferido no servidor (sem código válido o banco recusa a conta). Perfis e corações só podem ser lidos por membros logados. Os arquivos do site em si são públicos, como em qualquer site — o que fica fechado são as contas e os dados da turma.
+**Login obrigatório (padrão, `requireLogin: true` em `js/config.js`):** com as contas ligadas, quem abre o link sem conta vê só a tela de entrada e cria a conta ali mesmo (cadastro aberto, sem código). Perfis e corações só podem ser lidos por quem está logado.
+
+**Código de convite (opcional, desligado):** para fechar o cadastro só para a turma, use `requireInvite: true` no `js/config.js` e descomente a checagem de convite na função `handle_new_user` do `supabase/schema.sql` (rode-a de novo). Os códigos ficam na tabela `public.invites`.
 
 Na nuvem ficam **só** o perfil e as datas em que a pessoa ganhou coração. Resumos, notas e chaves de IA continuam apenas no aparelho. Sem configurar nada, o app funciona como antes (tudo local) e a aba **Amigos** explica que as contas não estão ativadas.
 
@@ -58,7 +60,7 @@ Na nuvem ficam **só** o perfil e as datas em que a pessoa ganhou coração. Res
 
 1. Crie uma conta e um projeto em <https://supabase.com> (**New project**; anote a senha do banco).
 2. No projeto: **SQL Editor → New query**, cole o conteúdo de [`supabase/schema.sql`](supabase/schema.sql) e clique em **Run**. Isso cria as tabelas e as regras de segurança (cada pessoa só altera os próprios dados; ninguém vê perfis privados).
-3. **Crie o código de convite da turma** (no mesmo SQL Editor; invente um código seu, de 6 a 40 caracteres, em MAIÚSCULAS):
+3. *(Só se usar convites)* **Crie o código de convite da turma** (no mesmo SQL Editor; invente um código seu, de 6 a 40 caracteres, em MAIÚSCULAS):
    ```sql
    insert into public.invites (code, max_uses, note) values ('SEU-CODIGO-AQUI', 50, 'turma 2026');
    ```
@@ -69,7 +71,7 @@ Na nuvem ficam **só** o perfil e as datas em que a pessoa ganhou coração. Res
 4. **Authentication → URL Configuration**: em *Site URL* coloque o endereço do app (ex.: `https://<seu-usuario>.github.io/pulso-med/`) e adicione o mesmo endereço (e `http://localhost:5173` para testes) em *Redirect URLs*. É para lá que voltam os links de confirmação de e-mail e de nova senha.
 5. **Project Settings → API**: copie a *Project URL* e a chave *anon public* para [`js/config.js`](js/config.js).
    A chave *anon* foi feita para ficar no site; **nunca** use a *service_role* ali.
-6. Publique de novo (commit + push). Pronto: o site passa a abrir na tela de entrada; cadastro com o código de convite.
+6. Publique de novo (commit + push). Pronto: o site passa a abrir na tela de entrada, onde cada pessoa cria a própria conta.
 
 > Enquanto o Supabase não estiver configurado, o site publicado funciona aberto (sem contas, tudo salvo só no aparelho de cada um).
 

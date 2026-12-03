@@ -10,7 +10,8 @@ window.Cloud = (function () {
   let sb = null;
 
   const configured = () => !!(cfg.supabaseUrl && cfg.supabaseAnonKey);
-  const inviteOnly = () => configured() && cfg.inviteOnly !== false;
+  const requireLogin = () => configured() && cfg.requireLogin !== false;
+  const requireInvite = () => configured() && cfg.requireInvite === true;
   const redirect = () => location.origin + location.pathname;
   const uid = () => api.user && api.user.id;
 
@@ -33,7 +34,7 @@ window.Cloud = (function () {
     [/rate limit|too many requests|over_email_send_rate_limit/i, 'Muitas tentativas em pouco tempo. Espere alguns minutos e tente de novo.'],
     [/unable to validate email|invalid email|email address .* is invalid/i, 'Esse e-mail não parece válido.'],
     [/convite/i, 'Código de convite inválido ou esgotado. Peça um código novo a quem te convidou.'],
-    [/database error saving new user/i, 'Não deu para criar a conta: confira o código de convite e tente outro @usuário.'],
+    [/database error saving new user/i, 'Não deu para criar a conta agora. Tente outro @usuário ou tente de novo em instantes.'],
     [/failed to fetch|networkerror|load failed/i, 'Sem conexão com o servidor de contas. Verifique sua internet.'],
     [/jwt|session.*(missing|expired)/i, 'Sua sessão expirou. Entre de novo.']
   ];
@@ -72,7 +73,7 @@ window.Cloud = (function () {
 
   async function signUp({ email, password, username, displayName, invite }) {
     const code = String(invite || '').trim().toUpperCase();
-    if (inviteOnly()) {
+    if (requireInvite()) {
       if (!code) throw new Error('Digite o código de convite que você recebeu da turma.');
       const okInvite = check(await sb.rpc('check_invite', { invite_code: code }));
       if (!okInvite) throw new Error('Código de convite inválido ou esgotado. Peça um código novo a quem te convidou.');
@@ -193,7 +194,7 @@ window.Cloud = (function () {
   }
 
   return Object.assign(api, {
-    configured, inviteOnly, init, signUp, signIn, signOut, resetPassword, updatePassword,
+    configured, requireLogin, requireInvite, init, signUp, signIn, signOut, resetPassword, updatePassword,
     ensureProfile, updateProfile, pushDays, daysFor, myDays,
     following, followersCount, follow, unfollow, search, profileByUsername
   });

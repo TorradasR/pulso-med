@@ -947,8 +947,8 @@
       c.status = 'ready';
     }
     refreshCloudUI();
-    // Link de perfil: no modo só convidados, abre depois que a pessoa entrar
-    if (!sharedProfileHandled && (c.user || !Cloud.inviteOnly())) { sharedProfileHandled = true; openSharedProfileFromUrl(); }
+    // Link de perfil: com login obrigatório, abre depois que a pessoa entrar
+    if (!sharedProfileHandled && (c.user || !Cloud.requireLogin())) { sharedProfileHandled = true; openSharedProfileFromUrl(); }
   }
 
   async function afterSignIn(user, event) {
@@ -998,8 +998,8 @@
     if (!d.open) d.showModal();
   }
 
-  /* ---------------- Tela de entrada (só convidados) ---------------- */
-  const isLocked = () => Cloud.inviteOnly() && !(ui.cloud.status === 'ready' && ui.cloud.user);
+  /* ---------------- Tela de entrada (login obrigatório) ---------------- */
+  const isLocked = () => Cloud.requireLogin() && !(ui.cloud.status === 'ready' && ui.cloud.user);
 
   function updateGate() {
     const locked = isLocked();
@@ -1051,7 +1051,7 @@
         </div>
         ${c.notice ? `<div class="notice">${esc(c.notice)}</div>` : ''}
         <form id="authForm" class="stack" novalidate>
-          ${signup && Cloud.inviteOnly() ? `
+          ${signup && Cloud.requireInvite() ? `
           <label class="field"><span>Código de convite <small>(peça para quem te chamou)</small></span><input name="invite" maxlength="40" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="EX.: TURMA-2026" required /></label>` : ''}
           ${signup ? `
           <label class="field"><span>Seu nome</span><input name="displayName" maxlength="40" autocomplete="name" placeholder="Como os amigos te chamam" required /></label>

@@ -103,22 +103,22 @@ drop policy if exists "seguir: deixar de seguir" on public.follows;
 create policy "seguir: deixar de seguir" on public.follows
   for delete using (follower = auth.uid());
 
--- Cadastro: exige convite válido e cria o perfil -----------
--- Se o código for inválido, a conta NÃO é criada (a transação é desfeita).
--- Exceção: pessoas convidadas pelo painel (Authentication → Invite user).
+-- Cadastro: cria o perfil automaticamente ------------------
+-- Cadastro aberto (sem código de convite). Para voltar a exigir convite,
+-- descomente o bloco abaixo, rode de novo e use requireInvite: true no js/config.js.
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare
-  inv   text := upper(trim(coalesce(new.raw_user_meta_data ->> 'invite', '')));
   uname text := lower(new.raw_user_meta_data ->> 'username');
+  -- inv text := upper(trim(coalesce(new.raw_user_meta_data ->> 'invite', '')));
 begin
-  if new.invited_at is null then
-    update public.invites set uses = uses + 1
-      where code = inv and active and uses < max_uses;
-    if not found then
-      raise exception 'Código de convite inválido ou esgotado';
-    end if;
-  end if;
+  -- if new.invited_at is null then
+  --   update public.invites set uses = uses + 1
+  --     where code = inv and active and uses < max_uses;
+  --   if not found then
+  --     raise exception 'Código de convite inválido ou esgotado';
+  --   end if;
+  -- end if;
 
   if uname is null or uname !~ '^[a-z0-9_]{3,20}$' then
     uname := 'aluno_' || substr(replace(new.id::text, '-', ''), 1, 8);
