@@ -37,7 +37,7 @@ Cada pessoa usa a própria chave de IA, que fica só no navegador dela — nenhu
 - **Google Gemini:** ⚙️ → Google Gemini → cole a chave (aistudio.google.com). Lê PDF (inclusive escaneado), PPTX e **entende áudio direto**. Áudios acima de 15 MB vão pela Files API.
 - **OpenAI:** ⚙️ → OpenAI → cole a chave. Áudio é transcrito com Whisper (limite de 25 MB) e o resumo/teste vêm do chat.
 
-O modelo pode ser trocado nas Configurações (padrões: `gemini-flash-latest` e `gpt-4.1-mini`). Se o modelo for desativado pelo provedor, o app descobre sozinho o melhor modelo disponível para a chave e passa a usá-lo.
+O modelo é escolhido automaticamente (padrões: `gemini-flash-latest` e `gpt-4.1-mini`); nas Configurações só se escolhe a IA e a chave. Se o modelo for desativado pelo provedor, o app descobre sozinho o melhor modelo disponível para a chave e passa a usá-lo.
 
 > A chave fica salva apenas no LocalStorage do navegador e é enviada direto para o provedor. Para um app publicado para muitos alunos, mova as chamadas de `js/ai.js` para um backend e guarde a chave lá.
 

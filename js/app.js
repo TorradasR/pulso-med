@@ -72,6 +72,7 @@
       if (!raw) return defaults();
       const s = Object.assign(defaults(), JSON.parse(raw));
       s.settings = Object.assign(defaults().settings, s.settings);
+      s.settings.model = ''; // modelo antigo digitado à mão deixa de valer: agora é automático
       return s;
     } catch (_) { return defaults(); }
   }
@@ -818,9 +819,6 @@
     const form = $('#settingsForm');
     const prov = form.querySelector('input[name="provider"]:checked')?.value || 'demo';
     $('#keyFields').hidden = prov === 'demo';
-    const def = AI.DEFAULT_MODELS[prov] || '';
-    $('#modelInput').placeholder = def;
-    $('#modelHint').textContent = def ? `(padrão: ${def})` : '';
     $('#apiKey').placeholder = prov === 'gemini' ? 'AIza…  (aistudio.google.com)' : 'sk-…  (platform.openai.com)';
   }
 
@@ -830,7 +828,6 @@
     form.querySelectorAll('input[name="provider"]').forEach((r) => { r.checked = r.value === s.provider; });
     $('#apiKey').value = s.apiKey || '';
     $('#apiKey').type = 'password';
-    $('#modelInput').value = s.model || '';
     syncKeyFields();
     $('#settingsDialog').showModal();
   }
@@ -840,9 +837,8 @@
     const prov = form.querySelector('input[name="provider"]:checked')?.value || 'demo';
     const key = $('#apiKey').value.trim();
     if (prov !== 'demo' && !key) { toast('Cole a chave de API para usar esse provedor.', 'error'); return; }
-    const changedProvider = prov !== state.settings.provider;
-    state.settings = { provider: prov, apiKey: prov === 'demo' ? state.settings.apiKey : key, model: $('#modelInput').value.trim() };
-    if (changedProvider && prov !== 'demo' && state.settings.model === AI.DEFAULT_MODELS[prov === 'gemini' ? 'openai' : 'gemini']) state.settings.model = '';
+    // O modelo é sempre automático (model vazio = padrão + troca automática)
+    state.settings = { provider: prov, apiKey: prov === 'demo' ? state.settings.apiKey : key, model: '' };
     save();
     $('#settingsDialog').close();
     toast(prov === 'demo' ? 'Modo Demonstração ativado.' : `Pronto! Usando ${prov === 'gemini' ? 'Google Gemini' : 'OpenAI'}.`);
