@@ -112,7 +112,13 @@ FORMATO: responda apenas com JSON válido, sem texto extra:
     if (/api key not valid|invalid api key|incorrect api key|API_KEY_INVALID/i.test(m) || status === 401) return 'Chave de API inválida. Confira nas Configurações (⚙️).';
     if (status === 403) return 'O provedor recusou a chave (sem permissão para esse modelo ou recurso).';
     if (status === 404) return 'O modelo de IA não está disponível para a sua chave. Tente de novo em instantes.';
-    if (status === 429) return 'Limite de uso da API atingido. Espere um pouco ou confira o saldo/cota da sua conta.';
+    if (status === 429 && /generativelanguage|gemini|RESOURCE_EXHAUSTED|free_tier/i.test(m)) {
+      return 'A cota grátis do Gemini acabou por agora. Espere alguns minutos (ou até amanhã, se for a cota diária) e tente de novo.';
+    }
+    if (/insufficient_quota|exceeded your current quota|billing details/i.test(m)) {
+      return 'Sua conta da OpenAI está sem créditos. A API da OpenAI não tem plano grátis: adicione saldo em platform.openai.com → Settings → Billing (mínimo de US$ 5). Para usar de graça, escolha o Google Gemini em ⚙️.';
+    }
+    if (status === 429) return 'Muitos pedidos em pouco tempo. Espere 1 minuto e tente de novo.';
     if (status === 413) return 'Arquivo grande demais para o provedor.';
     if (status >= 500) return 'O provedor de IA está instável agora. Tente de novo em instantes.';
     return `Erro da IA (${status}): ${m.slice(0, 220)}`;
