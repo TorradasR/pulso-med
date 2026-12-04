@@ -151,6 +151,12 @@ create table if not exists public.messages (
 );
 create index if not exists messages_user_time_idx on public.messages (user_id, created_at desc);
 
+-- Responder uma mensagem específica (guarda um trechinho da original)
+alter table public.messages add column if not exists reply_to bigint references public.messages (id) on delete set null;
+alter table public.messages add column if not exists reply_username text;
+alter table public.messages add column if not exists reply_name text;
+alter table public.messages add column if not exists reply_body text;
+
 create table if not exists public.message_reports (
   message_id bigint not null references public.messages (id) on delete cascade,
   reporter   uuid not null default auth.uid() references public.profiles (id) on delete cascade,
@@ -199,6 +205,13 @@ begin
   end if;
   new.username := p.username;
   new.display_name := p.display_name;
+  new.reply_username := null; new.reply_name := null; new.reply_body := null;
+  if new.reply_to is not null then
+    select m.username, m.display_name, left(m.body, 160)
+      into new.reply_username, new.reply_name, new.reply_body
+      from public.messages m where m.id = new.reply_to;
+    if not found then new.reply_to := null; end if;
+  end if;
   if exists (select 1 from public.messages m
              where m.user_id = new.user_id and m.created_at > now() - interval '2 seconds') then
     raise exception 'Calma! Espere um instante antes de mandar outra mensagem.';
@@ -220,6 +233,39 @@ exception
   when duplicate_object then null;
   when undefined_object then null;
 end $$;
+
+-- =========================================================
+-- Foto de perfil: arquivo no Storage (pasta = id da conta)
+-- =========================================================
+alter table public.profiles add column if not exists avatar_url text;
+do $$ begin
+  alter table public.profiles add constraint avatar_url_len check (avatar_url is null or char_length(avatar_url) <= 500);
+exception when duplicate_object then null; end $$;
+
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('avatars', 'avatars', true, 2097152, array['image/jpeg', 'image/png', 'image/webp'])
+on conflict (id) do update set public = true, file_size_limit = 2097152,
+  allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
+
+drop policy if exists "fotos: enviar a própria" on storage.objects;
+create policy "fotos: enviar a própria" on storage.objects
+  for insert to authenticated
+  with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "fotos: trocar a própria" on storage.objects;
+create policy "fotos: trocar a própria" on storage.objects
+  for update to authenticated
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "fotos: apagar a própria" on storage.objects;
+create policy "fotos: apagar a própria" on storage.objects
+  for delete to authenticated
+  using (bucket_id = 'avatars' and (storage.foldername(name))[1] = auth.uid()::text);
+
+drop policy if exists "fotos: membros veem" on storage.objects;
+create policy "fotos: membros veem" on storage.objects
+  for select to authenticated using (bucket_id = 'avatars');
 
 -- Checa se um @usuário está livre (inclusive perfis privados) --
 create or replace function public.username_available(name text)

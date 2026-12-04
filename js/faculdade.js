@@ -25,12 +25,13 @@ window.PULSO_FACULDADE = {
   periodo: '2027/1',   // as disciplinas de cada termo ficam em conteudo/biblioteca.js
   fonte: 'Calendário 2027_1 (versão provisória — falta a data do Intercampi)',
 
-  // Meses que o calendário do app mostra (o calendário oficial vai de janeiro a junho de 2027)
+  // Meses que o calendário do app mostra: o ano todo. O calendário oficial
+  // divulgado até agora cobre janeiro a junho; o 2º semestre entra quando sair.
   inicio: '2027-01',
-  fim: '2027-06',
+  fim: '2027-12',
 
+  // Só datas que valem para os estudantes (datas só de docentes ficam de fora)
   eventos: [
-    { data: '2027-01-20', tipo: 'evento', titulo: 'Retorno docente' },
     { data: '2027-02-08', ate: '2027-02-10', tipo: 'feriado', titulo: 'Carnaval' },
     { data: '2027-02-11', tipo: 'evento', titulo: 'Retorno das aulas' },
     { data: '2027-02-27', tipo: 'evento', titulo: 'Comunidade com Dignidade – Pedreira' },
@@ -47,7 +48,6 @@ window.PULSO_FACULDADE = {
     { data: '2027-06-14', ate: '2027-06-18', tipo: 'repositiva', titulo: 'Provas repositivas' },
     { data: '2027-06-19', ate: '2027-06-25', tipo: 'exame', titulo: 'Exames A1 e A2' },
     { data: '2027-06-26', tipo: 'evento', titulo: 'Comunidade com Dignidade – Santa Cruz' },
-    { data: '2027-06-28', ate: '2027-06-29', tipo: 'evento', titulo: 'Conselho de Classe' },
     { data: '2027-06-30', tipo: 'feriado', titulo: 'Feriado municipal – Guarujá' }
   ]
 };

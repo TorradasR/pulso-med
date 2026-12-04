@@ -108,13 +108,13 @@ window.Cloud = (function () {
 
   /* ---------------- Perfil ---------------- */
   async function ensureProfile() {
-    let p = check(await sb.from('profiles').select('id,username,display_name,is_public').eq('id', uid()).maybeSingle());
+    let p = check(await sb.from('profiles').select('id,username,display_name,is_public,avatar_url').eq('id', uid()).maybeSingle());
     if (!p) {
       // Conta criada antes do gatilho existir: cria o perfil agora
       const meta = api.user.user_metadata || {};
       const username = USER_RE.test(meta.username || '') ? meta.username : 'aluno_' + uid().replace(/-/g, '').slice(0, 8);
       p = check(await sb.from('profiles').insert({ id: uid(), username, display_name: meta.display_name || '' })
-        .select('id,username,display_name,is_public').single());
+        .select('id,username,display_name,is_public,avatar_url').single());
     }
     api.profile = p;
     return p;
@@ -161,7 +161,7 @@ window.Cloud = (function () {
     const rows = check(await sb.from('follows').select('following').eq('follower', uid()));
     const ids = rows.map((r) => r.following);
     if (!ids.length) return [];
-    return check(await sb.from('profiles').select('id,username,display_name').in('id', ids));
+    return check(await sb.from('profiles').select('id,username,display_name,avatar_url').in('id', ids));
   }
 
   async function followersCount() {
@@ -182,7 +182,7 @@ window.Cloud = (function () {
   async function search(q) {
     const term = String(q || '').toLowerCase().replace(/^@/, '').replace(/[^a-z0-9_]/g, '');
     if (term.length < 2) return [];
-    let query = sb.from('profiles').select('id,username,display_name').ilike('username', term + '%').order('username').limit(10);
+    let query = sb.from('profiles').select('id,username,display_name,avatar_url').ilike('username', term + '%').order('username').limit(10);
     if (uid()) query = query.neq('id', uid());
     return check(await query);
   }
@@ -190,11 +190,11 @@ window.Cloud = (function () {
   async function profileByUsername(username) {
     const u = String(username || '').toLowerCase().replace(/[^a-z0-9_]/g, '');
     if (!u) return null;
-    return check(await sb.from('profiles').select('id,username,display_name').eq('username', u).maybeSingle());
+    return check(await sb.from('profiles').select('id,username,display_name,avatar_url').eq('username', u).maybeSingle());
   }
 
   /* ---------------- Sala geral (grupo dos estudantes) ---------------- */
-  const MSG_COLS = 'id,user_id,username,display_name,body,created_at';
+  const MSG_COLS = 'id,user_id,username,display_name,body,created_at,reply_to,reply_username,reply_name,reply_body';
 
   /** Últimas mensagens (da mais antiga para a mais nova). before = id para carregar as anteriores. */
   async function messages({ before, limit = 50 } = {}) {
@@ -203,11 +203,36 @@ window.Cloud = (function () {
     return check(await q).reverse();
   }
 
-  async function sendMessage(body) {
+  async function sendMessage(body, replyTo) {
     const text = String(body || '').trim();
     if (!text) throw new Error('Escreva alguma coisa antes de enviar.');
     if (text.length > 1000) throw new Error('A mensagem pode ter no máximo 1000 caracteres.');
-    return check(await sb.from('messages').insert({ body: text }).select(MSG_COLS).single());
+    const row = { body: text };
+    if (replyTo) row.reply_to = Number(replyTo);
+    return check(await sb.from('messages').insert(row).select(MSG_COLS).single());
+  }
+
+  /** Fotos de perfil de quem aparece no chat: { userId: url } */
+  async function avatarsFor(ids) {
+    const map = {};
+    if (!ids.length) return map;
+    const rows = check(await sb.from('profiles').select('id,avatar_url').in('id', ids));
+    rows.forEach((r) => { map[r.id] = r.avatar_url || ''; });
+    return map;
+  }
+
+  /* ---------------- Foto de perfil ---------------- */
+  async function uploadAvatar(blob) {
+    if (!uid()) throw new Error('Entre na sua conta para trocar a foto.');
+    const path = uid() + '/avatar.jpg';
+    check(await sb.storage.from('avatars').upload(path, blob, { upsert: true, contentType: 'image/jpeg', cacheControl: '3600' }));
+    const url = sb.storage.from('avatars').getPublicUrl(path).data.publicUrl + '?v=' + Date.now();
+    return updateProfile({ avatar_url: url });
+  }
+
+  async function removeAvatar() {
+    await sb.storage.from('avatars').remove([uid() + '/avatar.jpg']);
+    return updateProfile({ avatar_url: null });
   }
 
   async function deleteMessage(id) {
@@ -227,12 +252,23 @@ window.Cloud = (function () {
     room = ch;
     ch.on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'messages' }, (p) => onInsert && onInsert(p.new))
       .on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'messages' }, (p) => onDelete && p.old && onDelete(p.old.id))
-      .on('presence', { event: 'sync' }, () => onPresence && onPresence(Object.keys(ch.presenceState()).length))
+      .on('presence', { event: 'sync' }, () => {
+        if (!onPresence) return;
+        // Uma pessoa por conta, mesmo com o app aberto em vários aparelhos
+        const state = ch.presenceState();
+        onPresence(Object.keys(state).map((id) => Object.assign({ id }, (state[id] && state[id][0]) || {})));
+      })
       .on('broadcast', { event: 'typing' }, (msg) => onTyping && onTyping(msg.payload))
       .subscribe((status) => {
-        if (status === 'SUBSCRIBED') ch.track({ at: Date.now() }).catch(() => {});
+        if (status === 'SUBSCRIBED') ch.track(meInfo()).catch(() => {});
       });
   }
+  const meInfo = () => {
+    const p = api.profile || {};
+    return { username: p.username || '', display_name: p.display_name || '', avatar_url: p.avatar_url || '', at: Date.now() };
+  };
+  /** Atualiza o que os outros veem na lista de online (ex.: depois de trocar a foto) */
+  function retrack() { if (room) room.track(meInfo()).catch(() => {}); }
   function typing(name) {
     if (!room || !uid()) return;
     room.send({ type: 'broadcast', event: 'typing', payload: { id: uid(), name: String(name || '').slice(0, 40) } }).catch(() => {});
@@ -243,6 +279,7 @@ window.Cloud = (function () {
     configured, requireLogin, requireInvite, init, signUp, signIn, signOut, resetPassword, updatePassword,
     ensureProfile, updateProfile, pushDays, daysFor, myDays,
     following, followersCount, follow, unfollow, search, profileByUsername,
-    messages, sendMessage, deleteMessage, reportMessage, joinRoom, leaveRoom, typing
+    messages, sendMessage, deleteMessage, reportMessage, joinRoom, leaveRoom, typing, retrack,
+    avatarsFor, uploadAvatar, removeAvatar
   });
 })();

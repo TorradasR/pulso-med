@@ -7,7 +7,7 @@
   /* ---------------- Utilitários ---------------- */
   const $ = (s, r = document) => r.querySelector(s);
   const KEY = 'pulso.v1';
-  const LETTERS = ['A', 'B', 'C', 'D'];
+  const LETTERS = ['A', 'B', 'C', 'D', 'E'];
   const QUIZ_SIZE = 10;
 
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -103,7 +103,8 @@
     // Aba Chat: sala geral da turma
     chat: {
       msgs: null, loading: false, error: '', sending: false, draft: '', hasMore: true, older: false, unread: 0,
-      tag: null, online: 0, typing: {}, rulesHidden: false
+      tag: null, online: 0, typing: {}, rulesHidden: false,
+      onlineList: [], showOnline: false, avatars: {}, replyTo: null, mentionList: [], mentionIdx: 0
     }
   };
 
@@ -195,7 +196,7 @@
 
   /* ---------------- Datas: provas, trabalhos e calendário da faculdade ---------------- */
   const FAC = window.PULSO_FACULDADE || { disciplinas: [], eventos: [] };
-  const INTENSIVE_DAYS = 7;   // modo intensivo liga quando faltam até 7 dias para uma prova
+  const INTENSIVE_DAYS = 3;   // modo intensivo liga quando faltam até 3 dias para uma prova
   const EV_TYPES = {
     prova: { icon: '📝', label: 'Prova', cls: 'prova' },
     trabalho: { icon: '📚', label: 'Trabalho', cls: 'trabalho' },
@@ -525,7 +526,7 @@
         state.subjects.unshift(subj);
       }
       // o conteúdo vem sempre do arquivo: correções publicadas chegam para todos
-      Object.assign(subj, { title: data.titulo || t.titulo, materia: d.nome, summary: data.resumo, quiz: data.questoes || [], demo: false, openedDay: dayKey() });
+      Object.assign(subj, { title: data.titulo || t.titulo, materia: d.nome, summary: data.resumo, quiz: data.questoes || [], hard: data.desafio || [], demo: false, openedDay: dayKey() });
       state.currentSubjectId = id;
       save();
       ui.teoriaMode = 'reading'; ui.quizError = null;
@@ -674,13 +675,14 @@
   /** Teste rápido com questões de vários resumos (sem IA). */
   async function startRelampago(materia) {
     let src;
+    const hot = !!intensiveInfo(); // no intensivo, a revisão relâmpago usa as questões difíceis
     if (!AI_ON) {
       // Biblioteca: questões de todos os temas prontos da disciplina (ou de todas, na semana de provas)
       const disc = materia ? discByName(materia) : null;
       const discs = disc ? [disc] : termDiscs();
       const wanted = discs.flatMap((d) => readyTemas(d).map((t) => [d, t]));
       setBusy(true, 'Separando as questões…');
-      const loaded = await Promise.all(wanted.map(([d, t]) => loadTema(d.id, t.id).then((x) => ({ title: x.titulo || t.titulo, quiz: x.questoes || [] })).catch(() => null)));
+      const loaded = await Promise.all(wanted.map(([d, t]) => loadTema(d.id, t.id).then((x) => ({ title: x.titulo || t.titulo, quiz: (hot && x.desafio && x.desafio.length ? x.desafio : x.questoes) || [] })).catch(() => null)));
       setBusy(false);
       src = loaded.filter((x) => x && x.quiz.length);
     } else {
@@ -696,7 +698,7 @@
       title: `Revisão relâmpago${materia ? ' · ' + materia : ''}`,
       summary: '', demo: false, sources: src.map((s) => s.title),
       createdAt: new Date().toISOString(), readAt: new Date().toISOString(),
-      quiz: pool, quizSeen: [], attempts: []
+      quiz: pool, quizSeen: [], attempts: [], hardAll: hot && pool.some((q) => q.alternativas.length > 4)
     };
     state.subjects.push(subj);
     state.currentSubjectId = subj.id;
@@ -918,26 +920,29 @@
      ========================================================= */
   /* O banco tem até 20 questões: cada teste usa 10 ainda não vistas.
      "Refazer" repete as mesmas 10; "Novas questões" pega as outras 10 sem gastar pedido à IA. */
-  const unseenOf = (subj) => { const seen = new Set(subj.quizSeen || []); return (subj.quiz || []).filter((q) => !seen.has(q.enunciado)); };
+  /* Modo intensivo: usa o banco "desafio" (casos clínicos, 5 alternativas) quando o tema tiver */
+  const hardMode = (subj) => !!(subj && (subj.hardAll || (intensiveInfo() && subj.hard && subj.hard.length >= QUIZ_SIZE)));
+  const bankFor = (subj) => (subj && !subj.hardAll && hardMode(subj) ? subj.hard : (subj && subj.quiz) || []);
+  const unseenOf = (subj) => { const seen = new Set(subj.quizSeen || []); return bankFor(subj).filter((q) => !seen.has(q.enunciado)); };
 
   function startQuiz(subj, retake) {
     const prev = progressFor(subj);
     let pick;
     if (retake && prev) {
       const same = new Set(prev.questions.map((q) => q.enunciado));
-      pick = subj.quiz.filter((q) => same.has(q.enunciado));
+      pick = bankFor(subj).filter((q) => same.has(q.enunciado));
     }
     if (!pick || pick.length < QUIZ_SIZE) {
       const unseen = shuffle(unseenOf(subj));
-      const seenQs = shuffle(subj.quiz.filter((q) => !unseen.includes(q)));
+      const seenQs = shuffle(bankFor(subj).filter((q) => !unseen.includes(q)));
       pick = unseen.concat(seenQs).slice(0, QUIZ_SIZE);
     }
     subj.quizSeen = Array.from(new Set([...(subj.quizSeen || []), ...pick.map((q) => q.enunciado)]));
     const questions = shuffle(pick).map((q) => {
-      const order = shuffle([0, 1, 2, 3]);
+      const order = shuffle(q.alternativas.map((_, i) => i));
       return { enunciado: q.enunciado, alternativas: order.map((i) => q.alternativas[i]), correta: order.indexOf(q.correta), explicacao: q.explicacao };
     });
-    state.quizProgress = { subjectId: subj.id, questions, index: 0, answers: [], finished: false, finishedAt: null, score: 0, message: '', concluded: false };
+    state.quizProgress = { subjectId: subj.id, hard: hardMode(subj), questions, index: 0, answers: [], finished: false, finishedAt: null, score: 0, message: '', concluded: false };
     save();
   }
 
@@ -1047,6 +1052,7 @@
       <div class="quiz-main">
         <div class="quiz-head">
           <p class="eyebrow">${esc(subj.title)}</p>
+          ${p.hard ? '<p class="hard-badge">🔥 Nível intensivo · casos clínicos com 5 alternativas</p>' : ''}
           <div class="quiz-meta"><span>Questão ${p.index + 1} de ${p.questions.length}</span><span class="live">✓ ${correctSoFar} ${correctSoFar === 1 ? 'acerto' : 'acertos'}</span></div>
           <div class="progress-dots" aria-hidden="true">${dots}</div>
         </div>
@@ -1065,7 +1071,7 @@
           <div class="bad"><b>${wrongSoFar}</b><span>erros</span></div>
           <div><b>${p.questions.length - answeredCount}</b><span>restantes</span></div>
         </div>
-        <p class="qs-keys"><kbd>A</kbd>–<kbd>D</kbd> respondem · <kbd>Enter</kbd> avança</p>
+        <p class="qs-keys"><kbd>A</kbd>–<kbd>${p.hard ? 'E' : 'D'}</kbd> respondem · <kbd>Enter</kbd> avança</p>
         ${subj.relampago ? '' : '<button class="btn ghost sm block" data-action="reviewSummary">📖 Consultar o resumo</button>'}
       </aside>
     </div>`;
@@ -1276,9 +1282,9 @@
 
     el.innerHTML = `
       <section class="hero">
-        <p class="eyebrow">Ofensiva de corações${FAC.inicio ? ' · 1º semestre de 2027' : ''}</p>
+        <p class="eyebrow">Ofensiva de corações${FAC.inicio ? ' · 2027' : ''}</p>
         <h1>Sua constância, dia a dia</h1>
-        ${FAC.inicio ? '<p class="lede">O calendário mostra de janeiro a junho de 2027, o período do calendário oficial da faculdade.</p>' : ''}
+        ${FAC.inicio ? '<p class="lede">O calendário vai de janeiro a dezembro de 2027. As datas oficiais da faculdade do 2º semestre entram assim que o calendário for divulgado.</p>' : ''}
       </section>
 
     <div class="cal-layout">
@@ -1502,8 +1508,56 @@
     const name = (p.display_name || p.username || '?').trim();
     let h = 0; for (const ch of p.username || name) h = (h * 31 + ch.charCodeAt(0)) % 360;
     h = (300 + (h % 80)) % 360; // só tons de rosa/lilás (sem azul)
+    const url = safeImg(p.avatar_url);
+    if (url) return `<span class="avatar has-img ${size || ''}" style="--h:${h}" aria-hidden="true"><img src="${esc(url)}" alt="" loading="lazy" decoding="async" onerror="this.remove()">${esc(name.charAt(0).toUpperCase())}</span>`;
     return `<span class="avatar ${size || ''}" style="--h:${h}" aria-hidden="true">${esc(name.charAt(0).toUpperCase())}</span>`;
   }
+  /** Só aceita fotos https (ou blob: da prévia local) */
+  const safeImg = (u) => (typeof u === 'string' && /^(https:\/\/|blob:)[^\s"'<>]+$/.test(u) ? u : '');
+  /* ---------------- Foto de perfil ---------------- */
+  /** Corta no centro, reduz para 320×320 e salva como JPEG (também remove dados de localização da foto) */
+  function squareJpeg(file) {
+    return new Promise((resolve, reject) => {
+      if (!/^image\//.test(file.type)) return reject(new Error('Escolha um arquivo de imagem (JPG, PNG…).'));
+      if (file.size > 15 * 1024 * 1024) return reject(new Error('Essa imagem é grande demais. Escolha uma de até 15 MB.'));
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(img.naturalWidth, img.naturalHeight), size = 320;
+        const cv = document.createElement('canvas'); cv.width = cv.height = size;
+        const ctx = cv.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, size, size);
+        ctx.drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, size, size);
+        URL.revokeObjectURL(url);
+        cv.toBlob((b) => (b ? resolve(b) : reject(new Error('Não consegui ler essa imagem.'))), 'image/jpeg', 0.85);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Não consegui abrir essa imagem. Tente outra (JPG ou PNG).')); };
+      img.src = url;
+    });
+  }
+
+  async function changeAvatar(file) {
+    const c = ui.cloud;
+    if (!c.user) return;
+    c.avatarBusy = true; renderAmigos();
+    try {
+      const blob = await squareJpeg(file);
+      c.profile = await Cloud.uploadAvatar(blob);
+      afterAvatarChange();
+      toast('Foto de perfil atualizada! 📸');
+    } catch (e) {
+      toast(/bucket|not found|row-level|policy/i.test(e.message) ? 'As fotos ainda não estão ativadas no servidor (falta rodar o SQL novo no Supabase).' : e.message, 'error');
+    } finally { c.avatarBusy = false; renderAmigos(); }
+  }
+
+  function afterAvatarChange() {
+    const c = ui.cloud;
+    if (c.user) ui.chat.avatars[c.user.id] = (c.profile && c.profile.avatar_url) || '';
+    Cloud.retrack && Cloud.retrack();
+    renderHeader();
+    if (ui.tab === 'chat') renderChat();
+  }
+
   const profileLink = (username) => `${location.origin}${location.pathname}?perfil=${encodeURIComponent(username)}`;
   const strip = (last7) => `<span class="strip" aria-label="Últimos 7 dias">${last7.map((v) => `<i class="${v ? 'on' : ''}"></i>`).join('')}</span>`;
 
@@ -1796,7 +1850,12 @@
     const myStatsCard = (extra) => `
       <div class="card me-card">
         <div class="me-top">
-          ${c.profile ? avatarHTML(c.profile, 'lg') : '<span class="avatar lg" style="--h:350">❤</span>'}
+          ${c.profile ? `<span class="avatar-edit">
+              <button type="button" class="avatar-pick" data-action="pickAvatar" aria-label="${c.profile.avatar_url ? 'Trocar' : 'Adicionar'} foto de perfil" ${c.avatarBusy ? 'disabled' : ''}>
+                ${avatarHTML(c.profile, 'xl')}<span class="avatar-cam" aria-hidden="true">${c.avatarBusy ? '⏳' : '📷'}</span>
+              </button>
+              ${c.profile.avatar_url && !c.avatarBusy ? '<button type="button" class="link avatar-rm" data-action="removeAvatar">Remover foto</button>' : ''}
+            </span>` : '<span class="avatar lg" style="--h:350">❤</span>'}
           <div class="me-id">
             <strong>${c.profile ? esc(c.profile.display_name || c.profile.username) : 'Você'}</strong>
             <span class="muted">${c.profile ? '@' + esc(c.profile.username) : 'sem conta — dados só neste aparelho'}</span>
@@ -1915,6 +1974,7 @@
     el.innerHTML = chatShellHTML();
     paintChat(true);
     paintPresence();
+    paintReplyBar();
   }
 
   function chatShellHTML() {
@@ -1940,15 +2000,20 @@
     return `<div class="card chat-card">
       <div class="chat-head">
         <span class="chat-logo" aria-hidden="true">💬</span>
-        <div class="chat-title"><h2>Sala geral da turma</h2><p id="chatPresence" class="chat-presence">conectando…</p></div>
+        <div class="chat-title"><h2>Sala da turma</h2>
+          <button type="button" id="chatPresence" class="chat-presence" data-action="toggleOnline" aria-expanded="${!!ui.chat.showOnline}" aria-controls="onlinePanel">conectando…</button></div>
+        <div class="online-stack" id="onlineStack" data-action="toggleOnline" aria-hidden="true"></div>
         <button class="icon-btn chat-info" data-action="chatRules" aria-label="Regras do chat" title="Regras do chat">ⓘ</button>
       </div>
+      <div class="online-panel" id="onlinePanel" ${ui.chat.showOnline ? '' : 'hidden'}></div>
       <p class="chat-rules" ${ui.chat.rulesHidden ? 'hidden' : ''}>🤝 Respeito sempre · 🔒 Nunca poste nomes, fotos ou dados de pacientes</p>
       <div class="chat-list" id="chatList" aria-live="polite"></div>
       <p class="chat-typing" id="chatTyping" aria-live="polite"></p>
       <div class="chat-chips" role="group" aria-label="Marcar a matéria da mensagem">${chips}</div>
+      <div class="reply-bar" id="replyBar" hidden></div>
+      <div class="mention-box" id="mentionBox" role="listbox" aria-label="Marcar alguém" hidden></div>
       <form id="chatForm" class="chat-form">
-        <textarea id="chatInput" name="body" rows="1" maxlength="1000" placeholder="Mensagem para a turma…" aria-label="Escreva uma mensagem para a turma"></textarea>
+        <textarea id="chatInput" name="body" rows="1" maxlength="1000" placeholder="Mensagem ou @colega…" aria-label="Escreva uma mensagem para a turma"></textarea>
         <button class="btn primary chat-send" type="submit" aria-label="Enviar mensagem" ${ui.chat.sending ? 'disabled' : ''}>➤</button>
       </form>
     </div>`;
@@ -1978,6 +2043,7 @@
     }
     const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     const me = ui.cloud.user && ui.cloud.user.id;
+    const myName = myUsername();
     let html = ch.hasMore && ch.msgs.length >= 50
       ? `<button class="link chat-older" data-action="olderChat">${ch.older ? 'Carregando…' : '↑ Mensagens anteriores'}</button>` : '';
     if (!ch.msgs.length) html += '<div class="chat-empty"><div class="emoji">👋</div><p>Ninguém falou ainda. Que tal começar a conversa?</p></div>';
@@ -1989,15 +2055,23 @@
       if (day !== lastDay) { html += `<div class="chat-day"><span>${esc(day)}</span></div>`; lastDay = day; last = null; }
       const mine = m.user_id === me;
       const grouped = last && last.user_id === m.user_id && (new Date(m.created_at) - new Date(last.created_at)) < 5 * 60000;
-      html += `<div class="msg ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''} ${seen && m.id > seen ? 'pop' : ''}" data-id="${m.id}">
-        ${mine || grouped ? '<span class="msg-av"></span>' : `<span class="msg-av">${avatarHTML(m)}</span>`}
-        <div class="msg-bubble">
+      const forMe = !mine && myName && mentions(m.body).includes(myName);
+      const quote = m.reply_to || m.reply_body ? `
+          <button type="button" class="msg-quote" data-action="jumpMsg" data-id="${m.reply_to || ''}" aria-label="Ver a mensagem respondida">
+            <b>${m.reply_username && m.reply_username === myName ? 'Você' : esc(m.reply_name || ('@' + (m.reply_username || '')))}</b>
+            <span>${m.reply_body ? esc(stripTag(m.reply_body)) : 'Mensagem apagada'}</span>
+          </button>` : '';
+      html += `<div class="msg ${mine ? 'mine' : ''} ${grouped ? 'grouped' : ''} ${forMe ? 'for-me' : ''} ${seen && m.id > seen ? 'pop' : ''}" data-id="${m.id}">
+        ${mine || grouped ? '<span class="msg-av"></span>' : `<span class="msg-av">${avatarHTML({ ...m, avatar_url: ch.avatars[m.user_id] })}</span>`}
+        <div class="msg-bubble" data-action="replyMsg" data-id="${m.id}" title="Toque para responder">
           ${mine || grouped ? '' : `<span class="msg-who">${esc(m.display_name || m.username)} <small>@${esc(m.username)}</small></span>`}
-          ${msgBodyHTML(m.body)}
+          ${quote}
+          ${msgBodyHTML(m.body, myName)}
           <span class="msg-meta">${chatTime(m.created_at)}
+            <button type="button" class="msg-act" data-action="replyMsg" data-id="${m.id}" aria-label="Responder esta mensagem">↩ Responder</button>
             ${mine
-              ? `<button class="msg-act" data-action="deleteMsg" data-id="${m.id}" aria-label="Apagar mensagem">Apagar</button>`
-              : `<button class="msg-act" data-action="reportMsg" data-id="${m.id}" aria-label="Denunciar mensagem">Denunciar</button>`}
+              ? `<button type="button" class="msg-act" data-action="deleteMsg" data-id="${m.id}" aria-label="Apagar mensagem">Apagar</button>`
+              : `<button type="button" class="msg-act" data-action="reportMsg" data-id="${m.id}" aria-label="Denunciar mensagem">Denunciar</button>`}
           </span>
         </div>
       </div>`;
@@ -2011,20 +2085,48 @@
 
   /** "[Matéria] texto" vira uma etiqueta colorida + o texto */
   const TAG_RE = /^\[([^\]\n]{1,30})\]\s*/;
-  function msgBodyHTML(body) {
+  const MENTION_RE = /(^|[^a-z0-9_@])@([a-z0-9_]{3,20})(?![a-z0-9_])/gi;
+  const mentions = (body) => [...String(body || '').matchAll(MENTION_RE)].map((x) => x[2].toLowerCase());
+  const stripTag = (body) => String(body || '').replace(TAG_RE, '');
+  const myUsername = () => (ui.cloud.profile && ui.cloud.profile.username) || '';
+
+  function msgBodyHTML(body, myName) {
     const t = String(body || '').match(TAG_RE);
     const rest = t ? body.slice(t[0].length) : body;
     let h = 0; if (t) for (const ch of t[1]) h = (h * 31 + ch.charCodeAt(0)) % 360;
+    // @usuário vira destaque (o seu fica mais forte); o texto já foi escapado antes
+    const text = esc(rest).replace(MENTION_RE, (all, pre, u) =>
+      `${pre}<span class="mention ${myName && u.toLowerCase() === myName ? 'me' : ''}">@${u}</span>`).replace(/\n/g, '<br>');
     return (t ? `<span class="msg-tag" style="--h:${300 + (h % 80)}">📚 ${esc(t[1])}</span>` : '') +
-      `<p class="msg-text">${esc(rest).replace(/\n/g, '<br>')}</p>`;
+      `<p class="msg-text">${text}</p>`;
   }
 
-  /** "12 online agora" e "Ana está digitando…" */
+  /** "12 online agora", a lista de quem está online e "Ana está digitando…" */
   function paintPresence() {
+    const ch = ui.chat;
+    const people = ch.onlineList || [];
+    const me = ui.cloud.user && ui.cloud.user.id;
     const p = $('#chatPresence');
     if (p) {
-      const n = ui.chat.online;
-      p.innerHTML = n ? `<span class="dot-live"></span>${n === 1 ? 'só você online agora' : `${n} online agora`}` : 'conectando…';
+      const n = people.length;
+      p.innerHTML = n ? `<span class="dot-live"></span>${n === 1 ? 'só você online agora' : `${n} online agora`} <span class="chev" aria-hidden="true">${ch.showOnline ? '▴' : '▾'}</span>` : 'conectando…';
+      p.setAttribute('aria-expanded', String(!!ch.showOnline));
+    }
+    const stack = $('#onlineStack');
+    if (stack) {
+      const others = people.filter((x) => x.id !== me);
+      stack.innerHTML = others.slice(0, 4).map((x) => avatarHTML(x)).join('') +
+        (others.length > 4 ? `<span class="avatar more">+${others.length - 4}</span>` : '');
+    }
+    const panel = $('#onlinePanel');
+    if (panel) {
+      panel.hidden = !ch.showOnline;
+      const sorted = people.slice().sort((a, b) => (a.id === me) - (b.id === me) || String(a.display_name || a.username).localeCompare(String(b.display_name || b.username), 'pt-BR'));
+      panel.innerHTML = `<p class="online-title">🟢 Online agora</p>` + (sorted.length ? `<ul class="online-list">${sorted.map((x) => `
+        <li>${avatarHTML(x)}<span class="on-dot"></span>
+          <span class="on-name"><b>${esc(x.display_name || x.username || 'Estudante')}${x.id === me ? ' (você)' : ''}</b>${x.username ? `<small>@${esc(x.username)}</small>` : ''}</span>
+          ${x.id !== me && x.username ? `<button type="button" class="btn ghost sm" data-action="mentionUser" data-u="${esc(x.username)}">@ Marcar</button>` : ''}
+        </li>`).join('')}</ul>` : '<p class="muted">Ninguém por aqui agora.</p>');
     }
     const t = $('#chatTyping');
     if (t) {
@@ -2060,8 +2162,9 @@
     try {
       ch.msgs = await Cloud.messages();
       ch.hasMore = ch.msgs.length >= 50;
+      loadAvatars(ch.msgs);
       Cloud.joinRoom({
-        onPresence: (n) => { ch.online = n; paintPresence(); },
+        onPresence: (list) => { ch.onlineList = list; ch.online = list.length; paintPresence(); },
         onTyping: (who) => {
           if (!who || who.id === (ui.cloud.user && ui.cloud.user.id)) return;
           ch.typing = ch.typing || {};
@@ -2073,8 +2176,14 @@
           if (!ch.msgs || ch.msgs.some((x) => x.id === m.id)) return;
           if (ch.typing && ch.typing[m.user_id]) { clearTimeout(ch.typing[m.user_id].timer); delete ch.typing[m.user_id]; paintPresence(); }
           ch.msgs.push(m);
+          loadAvatars([m]);
+          const fromOther = m.user_id !== (ui.cloud.user && ui.cloud.user.id);
+          const tagged = fromOther && myUsername() && (mentions(m.body).includes(myUsername()) || m.reply_username === myUsername());
           if (chatVisible()) paintChat();
-          else if (m.user_id !== (ui.cloud.user && ui.cloud.user.id)) { ch.unread++; updateChatBadge(); }
+          else if (fromOther) {
+            ch.unread++; updateChatBadge();
+            if (tagged) toast(`💬 ${m.display_name || '@' + m.username} ${m.reply_username === myUsername() ? 'respondeu você' : 'marcou você'} no chat`);
+          }
         },
         onDelete: (id) => {
           if (!ch.msgs) return;
@@ -2111,10 +2220,11 @@
     if (!text || ch.sending) return;
     ch.sending = true; form.querySelector('button[type="submit"]').disabled = true;
     try {
-      const m = await Cloud.sendMessage(ch.tag && !TAG_RE.test(text) ? `[${ch.tag}] ${text}` : text);
+      const m = await Cloud.sendMessage(ch.tag && !TAG_RE.test(text) ? `[${ch.tag}] ${text}` : text, ch.replyTo && ch.replyTo.id);
       input.value = ''; ch.draft = ''; autoGrow(input);
+      setReply(null); hideMentions();
       ch.tag = null; document.querySelectorAll('.chip-tag.on').forEach((b) => b.classList.remove('on'));
-      input.placeholder = 'Mensagem para a turma…';
+      input.placeholder = 'Mensagem ou @colega…';
       if (ch.msgs && !ch.msgs.some((x) => x.id === m.id)) ch.msgs.push(m);
       ch.stick = true; paintChat();
     } catch (e) {
@@ -2142,12 +2252,102 @@
     catch (e) { toast(e.message, 'error'); }
   }
 
+  /** Busca as fotos de perfil de quem escreveu (uma vez por pessoa) */
+  async function loadAvatars(msgs) {
+    const ch = ui.chat;
+    const ids = [...new Set(msgs.map((m) => m.user_id))].filter((id) => !(id in ch.avatars));
+    if (!ids.length || !Cloud.avatarsFor) return;
+    ids.forEach((id) => { ch.avatars[id] = ''; });
+    try {
+      const map = await Cloud.avatarsFor(ids);
+      Object.assign(ch.avatars, map);
+      if (Object.values(map).some(Boolean) && chatVisible()) paintChat();
+    } catch (e) { /* sem foto: fica a inicial */ }
+  }
+
+  /* ---- Responder uma mensagem específica ---- */
+  function setReply(m) {
+    const ch = ui.chat;
+    ch.replyTo = m ? { id: m.id, name: m.user_id === (ui.cloud.user && ui.cloud.user.id) ? 'você mesmo(a)' : (m.display_name || '@' + m.username), body: stripTag(m.body).slice(0, 120) } : null;
+    paintReplyBar();
+  }
+  function paintReplyBar() {
+    const ch = ui.chat;
+    const bar = $('#replyBar');
+    if (!bar) return;
+    bar.hidden = !ch.replyTo;
+    bar.innerHTML = ch.replyTo ? `
+      <div class="reply-quote"><b>↩ Respondendo a ${esc(ch.replyTo.name)}</b><span>${esc(ch.replyTo.body)}</span></div>
+      <button type="button" class="icon-btn" data-action="cancelReply" aria-label="Cancelar resposta">✕</button>` : '';
+  }
+
+  function jumpMsg(id) {
+    const el = id && document.querySelector(`.msg[data-id="${CSS.escape(String(id))}"]`);
+    if (!el) { toast('Essa mensagem é mais antiga ou foi apagada.'); return; }
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  }
+
+  /* ---- Marcar alguém com @ ---- */
+  let mentionSeq = 0;
+  async function onMentionInput(t) {
+    const before = t.value.slice(0, t.selectionStart);
+    const mt = before.match(/(?:^|[^a-z0-9_@])@([a-z0-9_]{0,20})$/i);
+    if (!mt) { hideMentions(); return; }
+    const term = mt[1].toLowerCase();
+    const me = ui.cloud.user && ui.cloud.user.id;
+    const ch = ui.chat;
+    // Primeiro quem está online e quem já falou no chat; depois a busca por @usuário
+    const pool = new Map();
+    (ch.onlineList || []).forEach((x) => x.username && pool.set(x.username, { ...x, online: true }));
+    (ch.msgs || []).slice().reverse().forEach((m) => { if (!pool.has(m.username)) pool.set(m.username, { id: m.user_id, username: m.username, display_name: m.display_name }); });
+    let list = [...pool.values()].filter((x) => x.id !== me && (x.username.startsWith(term) || String(x.display_name || '').toLowerCase().startsWith(term)));
+    const seq = ++mentionSeq;
+    showMentions(list.slice(0, 6), term);
+    if (term.length >= 2 && Cloud.search) {
+      try {
+        const found = await Cloud.search(term);
+        if (seq !== mentionSeq) return;
+        found.forEach((x) => { if (!list.some((y) => y.username === x.username)) list.push(x); });
+        showMentions(list.slice(0, 6), term);
+      } catch (e) { /* busca opcional */ }
+    }
+  }
+
+  function showMentions(list, term) {
+    const box = $('#mentionBox');
+    if (!box) return;
+    ui.chat.mentionList = list; ui.chat.mentionIdx = 0;
+    if (!list.length) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = list.map((x, i) => `
+      <button type="button" role="option" class="mention-opt ${i === 0 ? 'on' : ''}" data-action="pickMention" data-u="${esc(x.username)}" aria-selected="${i === 0}">
+        ${avatarHTML({ ...x, avatar_url: x.avatar_url || ui.chat.avatars[x.id] })}
+        <span><b>${esc(x.display_name || x.username)}</b><small>@${esc(x.username)}${x.online ? ' · 🟢 online' : ''}</small></span>
+      </button>`).join('');
+  }
+  function hideMentions() { const b = $('#mentionBox'); if (b) b.hidden = true; if (ui.chat) ui.chat.mentionList = []; }
+
+  function insertMention(username) {
+    const t = $('#chatInput');
+    if (!t || !username) return;
+    const pos = t.selectionStart ?? t.value.length;
+    const before = t.value.slice(0, pos), after = t.value.slice(pos);
+    const mt = before.match(/(?:^|[^a-z0-9_@])@([a-z0-9_]{0,20})$/i);
+    const start = mt ? pos - mt[1].length - 1 : pos;
+    const lead = !mt && before && !/\s$/.test(before) ? ' ' : '';
+    t.value = t.value.slice(0, start) + lead + '@' + username + ' ' + after.replace(/^\s+/, '');
+    const caret = start + lead.length + username.length + 2;
+    t.focus(); t.setSelectionRange(caret, caret);
+    ui.chat.draft = t.value; autoGrow(t); hideMentions();
+  }
+
   function autoGrow(t) { if (!t) return; t.style.height = 'auto'; t.style.height = Math.min(t.scrollHeight, 140) + 'px'; t.style.overflowY = t.scrollHeight > 140 ? 'auto' : 'hidden'; }
 
   function resetChat() {
     Cloud.leaveRoom && Cloud.configured() && Cloud.leaveRoom();
     Object.values(ui.chat.typing || {}).forEach((t) => clearTimeout(t.timer));
-    Object.assign(ui.chat, { msgs: null, loading: false, error: '', sending: false, hasMore: true, older: false, unread: 0, online: 0, typing: {}, seenMax: 0 });
+    Object.assign(ui.chat, { msgs: null, loading: false, error: '', sending: false, hasMore: true, older: false, unread: 0, online: 0, typing: {}, seenMax: 0, onlineList: [], replyTo: null });
     updateChatBadge();
   }
 
@@ -2328,8 +2528,40 @@
       ch.tag = ch.tag === tag ? null : tag;
       document.querySelectorAll('.chip-tag').forEach((b) => b.classList.toggle('on', b.dataset.tag === ch.tag));
       const i = $('#chatInput');
-      if (i) { i.placeholder = ch.tag ? `Pergunta ou dica sobre ${ch.tag}…` : 'Mensagem para a turma…'; i.focus(); }
+      if (i) { i.placeholder = ch.tag ? `Pergunta ou dica sobre ${ch.tag}…` : 'Mensagem ou @colega…'; i.focus(); }
     },
+    pickAvatar: () => {
+      let f = $('#avatarFile');
+      if (!f) {
+        f = document.createElement('input');
+        f.type = 'file'; f.id = 'avatarFile'; f.accept = 'image/*'; f.hidden = true;
+        f.addEventListener('change', () => { const file = f.files && f.files[0]; f.value = ''; if (file) changeAvatar(file); });
+        document.body.appendChild(f);
+      }
+      f.click();
+    },
+    removeAvatar: async () => {
+      if (!confirm('Remover sua foto de perfil?')) return;
+      const c = ui.cloud;
+      c.avatarBusy = true; renderAmigos();
+      try { c.profile = await Cloud.removeAvatar(); afterAvatarChange(); toast('Foto removida.'); }
+      catch (e) { toast(e.message, 'error'); }
+      finally { c.avatarBusy = false; renderAmigos(); }
+    },
+    replyMsg: (el, e) => {
+      // Tocar na mensagem responde; selecionar texto ou tocar num link não
+      if (e && e.target && e.target.closest('a')) return;
+      if (String(window.getSelection && window.getSelection()) !== '') return;
+      const m = (ui.chat.msgs || []).find((x) => String(x.id) === String(el.dataset.id));
+      if (!m) return;
+      setReply(m);
+      const i = $('#chatInput'); if (i) i.focus();
+    },
+    cancelReply: () => setReply(null),
+    jumpMsg: (el) => jumpMsg(el.dataset.id),
+    toggleOnline: () => { ui.chat.showOnline = !ui.chat.showOnline; paintPresence(); },
+    mentionUser: (el) => { ui.chat.showOnline = false; paintPresence(); insertMention(el.dataset.u); },
+    pickMention: (el) => insertMention(el.dataset.u),
     chatRules: () => {
       ui.chat.rulesHidden = !ui.chat.rulesHidden;
       const r = $('.chat-rules'); if (r) r.hidden = ui.chat.rulesHidden;
@@ -2361,7 +2593,7 @@
 
   document.addEventListener('input', (e) => {
     if (e.target.name === 'theme' && e.target.closest('#settingsForm')) { setTheme(e.target.value); return; }
-    if (e.target.id === 'chatInput') { ui.chat.draft = e.target.value; autoGrow(e.target); if (e.target.value.trim()) sendTyping(); }
+    if (e.target.id === 'chatInput') { ui.chat.draft = e.target.value; autoGrow(e.target); if (e.target.value.trim()) sendTyping(); onMentionInput(e.target); }
     else if (e.target.id === 'notes') { ui.notes = e.target.value; updateGenBtn(); }
     else if (e.target.id === 'titleInput') ui.title = e.target.value;
     else if (e.target.id === 'materiaInput') ui.materia = e.target.value;
@@ -2403,7 +2635,20 @@
   // Atalhos de teclado no teste (A–D / 1–4, Enter)
   // Grupo: no computador, Enter envia e Shift+Enter quebra a linha
   document.addEventListener('keydown', (e) => {
-    if (e.target.id !== 'chatInput' || e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    if (e.target.id !== 'chatInput' || e.isComposing) return;
+    const box = $('#mentionBox'), ch = ui.chat;
+    if (box && !box.hidden && ch.mentionList.length) {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        ch.mentionIdx = (ch.mentionIdx + (e.key === 'ArrowDown' ? 1 : -1) + ch.mentionList.length) % ch.mentionList.length;
+        box.querySelectorAll('.mention-opt').forEach((b, i) => { b.classList.toggle('on', i === ch.mentionIdx); b.setAttribute('aria-selected', String(i === ch.mentionIdx)); });
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); insertMention(ch.mentionList[ch.mentionIdx].username); return; }
+      if (e.key === 'Escape') { e.preventDefault(); hideMentions(); return; }
+    }
+    if (e.key === 'Escape' && ch.replyTo) { e.preventDefault(); setReply(null); return; }
+    if (e.key !== 'Enter' || e.shiftKey) return;
     if (!matchMedia('(hover: hover)').matches) return;
     e.preventDefault();
     const f = $('#chatForm'); if (f) f.requestSubmit();
@@ -2414,8 +2659,8 @@
     const p = progressFor(currentSubject());
     if (!p || p.finished) return;
     const k = e.key.toUpperCase();
-    const idx = LETTERS.indexOf(k) >= 0 ? LETTERS.indexOf(k) : ['1', '2', '3', '4'].indexOf(k);
-    if (idx >= 0 && p.answers[p.index] === undefined) { answer(idx); e.preventDefault(); }
+    const idx = LETTERS.indexOf(k) >= 0 ? LETTERS.indexOf(k) : ['1', '2', '3', '4', '5'].indexOf(k);
+    if (idx >= 0 && idx < p.questions[p.index].alternativas.length && p.answers[p.index] === undefined) { answer(idx); e.preventDefault(); }
     else if (e.key === 'Enter' && p.answers[p.index] !== undefined) { nextQuestion(); e.preventDefault(); }
   });
 
